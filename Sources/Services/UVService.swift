@@ -904,34 +904,113 @@ class UVService: ObservableObject {
                 }
             }
 
-            guard !points.isEmpty else { return [] }
-
-            // Helper to sample UV at arbitrary time using linear interpolation
-            func sample(at date: Date) -> Double {
-                let comp = calendar.dateComponents([.hour, .minute], from: date)
-                let h = max(0, min((comp.hour ?? 0), count - 1))
-                let baseUV = points[h].1
-                if h + 1 < points.count {
-                    let nextUV = points[h + 1].1
-                    let frac = Double(comp.minute ?? 0) / 60.0
-                    return baseUV + (nextUV - baseUV) * frac
-                } else {
-                    return baseUV
-                }
-            }
-
-            // Assemble subrange including boundaries
-            var window: [(Date, Double)] = []
-            let startUV = sample(at: start)
-            let endUV = sample(at: end)
-            window.append((start, startUV))
-            for (t, uv) in points where t > start && t < end {
-                window.append((t, uv))
-            }
-            window.append((end, endUV))
-            return window.sorted(by: { $0.0 < $1.0 })
+            return Self.uvWindow(hourly: points, from: start, to: end)
         } catch {
             return []
         }
+    }
+
+    /// Clip an hourly UV timeline to [start, end], interpolating the two
+    /// boundary values so a session that begins at 9:20 is not credited with
+    /// the 9:00 reading for its first forty minutes.
+    ///
+    /// Shared by the SwiftData cache path and the archive fetch so the two
+    /// cannot drift apart.
+    private static func uvWindow(hourly points: [(Date, Double)],
+                                 from start: Date,
+                                 to end: Date) -> [(Date, Double)] {
+        guard !points.isEmpty else { return [] }
+        let ordered = points.sorted(by: { $0.0 < $1.0 })
+
+        func sample(at date: Date) -> Double {
+            if date <= ordered[0].0 { return ordered[0].1 }
+            if let last = ordered.last, date >= last.0 { return last.1 }
+            for i in 0..<(ordered.count - 1) where date >= ordered[i].0 && date < ordered[i + 1].0 {
+                let span = ordered[i + 1].0.timeIntervalSince(ordered[i].0)
+                guard span > 0 else { return ordered[i].1 }
+                let frac = date.timeIntervalSince(ordered[i].0) / span
+                return ordered[i].1 + (ordered[i + 1].1 - ordered[i].1) * frac
+            }
+            return ordered[ordered.count - 1].1
+        }
+
+        var window: [(Date, Double)] = [(start, sample(at: start))]
+        for (t, uv) in ordered where t > start && t < end {
+            window.append((t, uv))
+        }
+        window.append((end, sample(at: end)))
+        return window.sorted(by: { $0.0 < $1.0 })
+    }
+
+    /// The maximum number of past days Open-Meteo's forecast endpoint will
+    /// serve alongside the forecast.
+    private static let archiveWindowDays = 92
+
+    /// Real hourly UV for a past day, fetched from Open-Meteo.
+    ///
+    /// Log Past previously modelled past days from a solar-elevation formula
+    /// anchored to `max(currentUV, 5.0)` — that is, today's reading, or an
+    /// invented 5.0, applied to a day that may have been overcast or in another
+    /// season entirely. This asks what the sky actually did.
+    ///
+    /// Returns [] for dates in the future, dates outside the archive window, or
+    /// any network or decoding failure; callers fall back to estimation.
+    func archivedHourlyUV(from start: Date, to end: Date, near location: CLLocation) async -> [(Date, Double)] {
+        let calendar = Calendar.current
+        let dayStart = calendar.startOfDay(for: start)
+        let daysBack = calendar.dateComponents([.day], from: dayStart,
+                                               to: calendar.startOfDay(for: Date())).day ?? 0
+        guard daysBack >= 0, daysBack <= Self.archiveWindowDays else { return [] }
+
+        let lat = location.coordinate.latitude
+        let lon = location.coordinate.longitude
+        // past_days must be at least 1; today's own hours come back either way.
+        let pastDays = max(1, daysBack)
+        let urlString = "https://api.open-meteo.com/v1/forecast?latitude=\(lat)&longitude=\(lon)"
+            + "&hourly=uv_index&timezone=auto&forecast_days=1&past_days=\(pastDays)"
+        guard let url = URL(string: urlString) else { return [] }
+
+        do {
+            let (data, _) = try await URLSession.shared.data(from: url)
+            let decoded = try JSONDecoder().decode(ArchiveUVResponse.self, from: data)
+
+            // timezone=auto returns local wall-clock stamps for the requested
+            // coordinates, so parse them in that zone rather than the device's.
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yyyy-MM-dd'T'HH:mm"
+            formatter.timeZone = TimeZone(secondsFromGMT: decoded.utcOffsetSeconds) ?? .current
+
+            var points: [(Date, Double)] = []
+            for (stamp, uv) in zip(decoded.hourly.time, decoded.hourly.uvIndex) {
+                guard let t = formatter.date(from: stamp) else { continue }
+                points.append((t, uv))
+            }
+            guard !points.isEmpty else { return [] }
+            return Self.uvWindow(hourly: points, from: start, to: end)
+        } catch {
+            return []
+        }
+    }
+}
+
+/// Minimal shape for the archive fetch: hourly UV plus the offset needed to
+/// read its timestamps correctly.
+private struct ArchiveUVResponse: Codable {
+    let utcOffsetSeconds: Int
+    let hourly: Hourly
+
+    struct Hourly: Codable {
+        let time: [String]
+        let uvIndex: [Double]
+
+        enum CodingKeys: String, CodingKey {
+            case time
+            case uvIndex = "uv_index"
+        }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case utcOffsetSeconds = "utc_offset_seconds"
+        case hourly
     }
 }

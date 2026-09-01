@@ -568,7 +568,13 @@ class VitaminDCalculator: ObservableObject {
         updateWidgetData(force: true)
     }
     
-    func calculateVitaminD(uvIndex: Double, exposureMinutes: Double, skinType: SkinType, clothingLevel: ClothingLevel, sunscreenLevel: SunscreenLevel = .none) -> Double {
+    /// - Parameter qualityFactor: solar-elevation weighting for the moment being
+    ///   estimated. Log Past must pass the value for the hour it is logging;
+    ///   leaving it nil uses the weighting for *now*, which is only correct
+    ///   when the exposure is happening now. Logging a 9am session at dusk with
+    ///   the live factor multiplied every hour by roughly zero, producing a
+    ///   zero estimate for a real morning in the sun.
+    func calculateVitaminD(uvIndex: Double, exposureMinutes: Double, skinType: SkinType, clothingLevel: ClothingLevel, sunscreenLevel: SunscreenLevel = .none, qualityFactor: Double? = nil) -> Double {
         // Same saturating, MED-anchored model as a live session, so a logged
         // past session and a tracked one of equal exposure agree.
         guard uvIndex > 0,
@@ -580,7 +586,7 @@ class VitaminDCalculator: ObservableObject {
         // for sunscreen — mirroring how a live session banks each increment.
         let medFraction = (uvIndex / medAtUV1) * exposureMinutes
         let effectiveDose = medFraction
-            * currentUVQualityFactor
+            * (qualityFactor ?? currentUVQualityFactor)
             * sunscreenLevel.uvTransmissionFactor
 
         // No skin-pigment term — MED already encodes phototype (see yieldModifiers).

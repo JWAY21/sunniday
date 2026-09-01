@@ -241,7 +241,8 @@ struct ManualExposureSheet: View {
                             .progressViewStyle(CircularProgressViewStyle())
                             .padding()
                             .frame(maxWidth: .infinity)
-                    } else if calculatedVitaminD > 0 {
+                    } else {
+                        if !uvDataPoints.isEmpty {
                         VStack(spacing: 16) {
                             Text("UV DURING EXPOSURE")
                                 .font(.system(size: 10, weight: .bold))
@@ -271,8 +272,13 @@ struct ManualExposureSheet: View {
                         .padding()
                         .background(Color.black.opacity(0.2))
                         .cornerRadius(12)
+                        }
 
-                        // Summary + Save card
+                        // Summary + Save card. Deliberately outside any
+                        // "estimate > 0" condition: a zero estimate is a real
+                        // answer (the sun was down), and hiding the whole card
+                        // left the sheet showing nothing but a Cancel button,
+                        // which reads as the feature being broken.
                         VStack(spacing: 12) {
                             // Summary just above the Save button (no surrounding box)
                             VStack(spacing: 6) {
@@ -289,6 +295,13 @@ struct ManualExposureSheet: View {
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.7)
                                     .allowsTightening(true)
+                                if calculatedVitaminD <= 0, let reason = zeroEstimateReason {
+                                    Text(reason)
+                                        .font(.caption2)
+                                        .foregroundColor(.white.opacity(0.7))
+                                        .multilineTextAlignment(.center)
+                                        .padding(.top, 2)
+                                }
                             }
                             .frame(maxWidth: .infinity)
 
@@ -345,6 +358,16 @@ struct ManualExposureSheet: View {
         }
     }
     
+    /// Why an estimate came out at zero, so the sheet can say so rather than
+    /// showing a dash and a disabled button.
+    private var zeroEstimateReason: String? {
+        guard calculatedVitaminD <= 0 else { return nil }
+        if uvDataPoints.isEmpty { return nil }   // the error message covers this
+        return uvDataPoints.allSatisfy { $0.uv <= 0 }
+            ? "The sun was below the horizon for this whole period, so no vitamin D was made."
+            : "The UV was too low over this period to produce a measurable amount."
+    }
+
     private func calculateVitaminD() {
         errorMessage = nil
         isCalculating = true
@@ -391,13 +414,24 @@ struct ManualExposureSheet: View {
                     
                     let duration = intervalEnd.timeIntervalSince(intervalStart) / 60.0 // minutes
                     
+                    // Weight each interval by the sun's elevation at ITS OWN
+                    // midpoint. Without this the estimate used the live
+                    // factor for right now, so logging a morning session
+                    // after sunset scaled every hour by ~0.
+                    let midpoint = intervalStart.addingTimeInterval(
+                        intervalEnd.timeIntervalSince(intervalStart) / 2.0)
+                    let elevation = calculateSolarPosition(for: midpoint, at: location).elevation
+                    let quality = vitaminDCalculator.vitaminDQualityFactor(
+                        forElevationDegrees: elevation)
+
                     // Calculate vitamin D for this interval
                     let vitaminD = vitaminDCalculator.calculateVitaminD(
                         uvIndex: uvIndex,
                         exposureMinutes: duration,
                         skinType: vitaminDCalculator.skinType,
                         clothingLevel: selectedClothing,
-                        sunscreenLevel: selectedSunscreen
+                        sunscreenLevel: selectedSunscreen,
+                        qualityFactor: quality
                     )
                     
                     totalVitaminD += vitaminD
@@ -416,7 +450,17 @@ struct ManualExposureSheet: View {
             return cached.map { (time: $0.0, uv: $0.1) }
         }
 
-        // Fallback: estimate via solar elevation if cache is unavailable
+        // Then the real archive. The cache only holds days UVService has
+        // actually seen, so anything older than the last few days used to fall
+        // straight through to estimation.
+        let archived = await uvService.archivedHourlyUV(from: startTime, to: endTime, near: location)
+        if !archived.isEmpty {
+            return archived.map { (time: $0.0, uv: $0.1) }
+        }
+
+        // Last resort, offline or beyond the archive window: model it from
+        // solar elevation. Approximate by construction — it knows nothing about
+        // cloud — so it is only ever reached when real data is unavailable.
         var dataPoints: [(time: Date, uv: Double)] = []
         var currentTime = startTime
         let hourInterval: TimeInterval = 3600 // 1 hour
@@ -476,7 +520,13 @@ struct ManualExposureSheet: View {
         // Hour angle
         let components = calendar.dateComponents([.hour, .minute], from: date)
         let hourOfDay = Double(components.hour ?? 12) + Double(components.minute ?? 0) / 60.0
-        let solarNoon = 12.0 - longitude / 15.0 // Simplified
+        // Solar noon in LOCAL clock time. `12 - longitude/15` alone is solar
+        // noon in UTC, but hourOfDay above is local, so omitting the zone
+        // offset shifted the whole solar day by it — ten hours in eastern
+        // Australia, which put the sun below the horizon for the entire real
+        // day and reported a sunlit 5am with a dark 11am.
+        let zoneOffsetHours = Double(TimeZone.current.secondsFromGMT(for: date)) / 3600.0
+        let solarNoon = 12.0 - longitude / 15.0 + zoneOffsetHours
         let hourAngle = 15.0 * (hourOfDay - solarNoon)
         
         // Solar elevation (simplified)
