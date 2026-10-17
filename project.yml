@@ -47,9 +47,13 @@ targets:
         UIUserInterfaceStyle: Light
         ITSAppUsesNonExemptEncryption: false
         NSUserNotificationCenterUsageDescription: "SUNniDAY sends reminders for sunrise, sunset, and solar noon to help you track vitamin D"
+        # "sunniday", not "sunday": the original Sun Day app (it.sunday.app)
+        # registers sunday://, and iOS gives a shared scheme to whichever app
+        # it likes. Since this is a fork, users plausibly have both installed,
+        # and the widget's End link opened Sun Day instead.
         CFBundleURLTypes:
           - CFBundleURLSchemes:
-              - sunday
+              - sunniday
             CFBundleURLName: com.jway.sunniday
     settings:
       base:

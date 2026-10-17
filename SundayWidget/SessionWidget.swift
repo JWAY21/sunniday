@@ -70,6 +70,14 @@ enum WidgetClothing: Int, CaseIterable {
 
 // MARK: - Intents
 
+/// Where the widget's End button goes. Ending used to run EndSessionIntent in
+/// the background and save straight to Health, so a forgotten session was
+/// recorded without anyone seeing the figure, and could not be discarded or
+/// have its end time corrected. Opening the app on its end-of-session screen
+/// gives the widget the same review step as the in-app button. Begin stays a
+/// background intent: that is the moment speed matters.
+let endSessionURL = URL(string: "sunniday://end-session")!
+
 struct BeginSessionIntent: AppIntent {
     static var title: LocalizedStringResource = "Begin Sun Session"
     static var description = IntentDescription("Start tracking a sun exposure session.")
@@ -88,6 +96,10 @@ struct BeginSessionIntent: AppIntent {
     }
 }
 
+/// No longer behind the widget's End button (see endSessionURL), but kept for
+/// Siri and Shortcuts, and so sessions ended this way before the change still
+/// settle. The app recomputes the amount from real UV either way; the figure
+/// estimated here is only a ceiling-clamped fallback.
 struct EndSessionIntent: AppIntent {
     static var title: LocalizedStringResource = "End Sun Session"
     static var description = IntentDescription("End the current sun exposure session and save it.")
@@ -370,7 +382,10 @@ struct SessionWidgetView: View {
 
     @ViewBuilder private var beginOrEnd: some View {
         if entry.isTracking {
-            Button(intent: EndSessionIntent()) {
+            // Opens the app on the end-of-session screen rather than saving
+            // in the background, so the amount can be checked, the end time
+            // corrected, or the session discarded. See endSessionURL.
+            Link(destination: endSessionURL) {
                 VStack(spacing: 4) {
                     Image(systemName: "stop.circle.fill")
                         .font(.system(size: 44))
@@ -381,7 +396,6 @@ struct SessionWidgetView: View {
                 }
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.plain)
         } else if entry.uvIndex > 0 {
             Button(intent: BeginSessionIntent()) {
                 VStack(spacing: 4) {

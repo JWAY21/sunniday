@@ -1083,7 +1083,7 @@ struct ContentView: View {
     }
     
     private func handleURL(_ url: URL) {
-        guard url.scheme == "sunday" else { return }
+        guard url.scheme == "sunniday" else { return }
         
         switch url.host {
         case "toggle":
@@ -1101,8 +1101,37 @@ struct ContentView: View {
                     vitaminDCalculator.toggleSunExposure(uvIndex: uvService.currentUV)
                 }
             }
+        case "end-session":
+            endSessionFromWidget()
         default:
             break
+        }
+    }
+
+    /// The widget's End button lands here. Show the same end-of-session screen
+    /// the in-app button does, so the amount is reviewed before it is saved,
+    /// rather than written to Health unseen from the background.
+    private func endSessionFromWidget() {
+        // Adopt the session first if it was begun on the widget, so there is
+        // one here to end. Safe to run alongside the scene-phase reconcile:
+        // each widget command is consumed once.
+        WidgetSessionBridge.reconcile(calculator: vitaminDCalculator,
+                                      healthManager: healthManager,
+                                      uvService: uvService)
+        guard vitaminDCalculator.isInSun else {
+            vitaminDCalculator.syncWidgetSessionState()
+            return
+        }
+        vitaminDCalculator.catchUpNow()
+
+        if vitaminDCalculator.sessionVitaminD > 0 {
+            pendingSessionStartTime = vitaminDCalculator.sessionStartTime
+            pendingSessionAmount = vitaminDCalculator.sessionVitaminD
+            showSessionCompletionSheet = true
+        } else {
+            // Nothing synthesised (it ran wholly after sunset, say): end it with
+            // nothing to save, exactly as the in-app button would.
+            vitaminDCalculator.toggleSunExposure(uvIndex: uvService.currentUV)
         }
     }
     

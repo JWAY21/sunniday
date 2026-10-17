@@ -498,16 +498,65 @@ class VitaminDCalculator: ObservableObject {
     }
     
     /// Adopt a session that was started from the widget while the app was closed.
-    /// Accounting catches up from the widget's start date at the current rate on the first tick.
     func adoptWidgetSession(startDate: Date, uvIndex: Double) {
         guard !isInSun else { return }
         isInSun = true
-        sessionStartTime = startDate
-        sessionVitaminD = 0.0
-        cumulativeMEDFraction = 0.0
-        lastUpdateTime = startDate
-        lastUV = uvIndex
+        // Begin a genuinely fresh session, then backdate it. Setting the start
+        // time first made startSession skip its initialisation, so an adopted
+        // session inherited the previous session's starting day-dose and its
+        // total silently included that earlier session's synthesis again.
+        sessionStartTime = nil
         startSession(uvIndex: uvIndex)
+        sessionStartTime = startDate
+
+        // Credit the time since the widget's Begin from that stretch's real
+        // hourly UV. Left to the first tick, the whole gap was credited at the
+        // one UV reading on hand when the app next opened: a session begun at
+        // noon and picked up at dusk was credited entirely at dusk's near-zero
+        // UV, so a long afternoon in the sun could record almost nothing.
+        if !bankElapsedFromCachedUV(from: startDate, to: Date()) {
+            lastUpdateTime = startDate   // no cached UV: fall back to the tick's catch-up
+        }
+        saveActiveSession()
+        writeSessionState()
+    }
+
+    /// Bank [start, end] into the running session and the day from cached
+    /// hourly UV, exactly as the per-second tick would have had it been running.
+    /// Returns false, banking nothing, when that stretch's UV isn't cached.
+    private func bankElapsedFromCachedUV(from start: Date, to end: Date) -> Bool {
+        guard isInSun, end > start, let uvService = uvService else { return false }
+        let points = uvService.historicalUVPoints(from: start, to: end, near: lastKnownLocation)
+        guard points.count >= 2 else { return false }
+
+        let dose = windowDoses(over: points)
+        cumulativeMEDFraction += dose.med
+        cumulativeVitaminDDose += dose.weighted
+        todaysDose += dose.weighted
+        lastUpdateTime = end
+        sessionVitaminD = incrementIU(from: sessionStartDayDose,
+                                      to: todaysDose,
+                                      modifiers: yieldModifiers)
+            + manualSessionAdjustment
+        checkBurnWarning()
+        updateVitaminDRate(uvIndex: lastUV)
+        return true
+    }
+
+    /// Re-publish the session state to the widget. Used when the widget asked
+    /// to end a session the app has no record of running (one begun on the
+    /// widget on an earlier day, which is deliberately not adopted), so the
+    /// widget isn't left showing an End button that can never end anything.
+    func syncWidgetSessionState() {
+        writeSessionState()
+        updateWidgetData(force: true)
+    }
+
+    /// Bring a running session's total up to this moment, for showing it the
+    /// instant the app opens (from the widget's End) rather than a second later
+    /// when the timer's first tick lands.
+    func catchUpNow() {
+        updateVitaminD(uvIndex: lastUV)
     }
 
     /// End the in-app session without saving — used when a widget End action
@@ -789,15 +838,22 @@ class VitaminDCalculator: ObservableObject {
     /// session after editing its start time credited it as if bare-skinned,
     /// roughly fifty times over.
     private func windowDose(over points: [(Date, Double)]) -> Double {
+        windowDoses(over: points).weighted
+    }
+
+    /// Both quantities a live tick advances: raw MED fraction, which drives
+    /// the burn warning, and the vitamin-D-weighted dose, which drives synthesis.
+    private func windowDoses(over points: [(Date, Double)]) -> (med: Double, weighted: Double) {
         guard points.count >= 2,
               let medAtUV1 = Self.medMinutesAtUV1[skinType.rawValue], medAtUV1 > 0
-        else { return 0 }
+        else { return (0, 0) }
 
         // Keep the same manual cloud override the session tracked with.
         let overrideFactor = uvService?.cloudOverrideFactor ?? 1.0
         let sunscreen = sunscreenLevel.uvTransmissionFactor
 
-        var dose = 0.0
+        var med = 0.0
+        var weighted = 0.0
         for i in 0..<(points.count - 1) {
             let (t0, uv0) = points[i]
             let (t1, uv1) = points[i + 1]
@@ -807,9 +863,11 @@ class VitaminDCalculator: ObservableObject {
             let uv = ((uv0 + uv1) / 2.0) * overrideFactor
             let quality = solarElevationDegrees(at: mid)
                 .map { vitaminDQualityFactor(forElevationDegrees: $0) } ?? 1.0
-            dose += (uv / medAtUV1) * quality * sunscreen * minutes
+            let stepMED = (uv / medAtUV1) * minutes
+            med += stepMED
+            weighted += stepMED * quality * sunscreen
         }
-        return dose
+        return (med, weighted)
     }
 
     /// The most vitamin D the rest of the day's curve can still yield from

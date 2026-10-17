@@ -253,9 +253,10 @@ struct MediumWidgetView: View {
                     Spacer()
                     
                     // Right side: Button/Moon icon at top.
-                    // Interactive AppIntents — start/stop without opening the app.
+                    // Begin runs in the background; End opens the app on the
+                    // end-of-session screen (see endSessionURL).
                     if entry.isTracking {
-                        Button(intent: EndSessionIntent()) {
+                        Link(destination: endSessionURL) {
                             VStack(spacing: 4) {
                                 Image(systemName: "stop.circle.fill")
                                     .font(.system(size: 44))
@@ -265,7 +266,6 @@ struct MediumWidgetView: View {
                                     .foregroundColor(.white.opacity(0.8))
                             }
                         }
-                        .buttonStyle(.plain)
                     } else if entry.uvIndex > 0 {
                         Button(intent: BeginSessionIntent()) {
                             VStack(spacing: 4) {
