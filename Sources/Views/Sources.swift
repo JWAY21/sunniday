@@ -2,9 +2,8 @@ import SwiftUI
 
 /// A single citation.
 ///
-/// Every reference the app shows comes from `AppReferences` below, so the
-/// Sources sheet and the in-context reference cards on the two info screens
-/// cannot drift apart.
+/// Every reference the app shows comes from `AppReferences` below, rendered
+/// on the Sources tab of the Learn screen.
 struct Reference: Identifiable {
     let id = UUID()
     /// Author, year and journal. Rendered as the tappable link.
@@ -51,7 +50,7 @@ enum AppReferences {
                   url: "https://www.acpjournals.org/doi/10.7326/0003-4819-156-6-201203200-00005")
     ]
 
-    /// Sources behind the biology on "The Life of Vitamin D".
+    /// Sources behind the biology in the Journey and Deep Dive tabs.
     static let biology: [Reference] = [
         Reference(title: "Prabhu AV et al., J Biol Chem. Cholesterol-mediated degradation of DHCR7",
                   detail: "DHCR7 makes cholesterol from 7-DHC; cholesterol accelerates its breakdown, raising 7-DHC and vitamin D synthesis. The branch point.",
@@ -128,74 +127,5 @@ struct ReferenceLink: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// Every source the app rests on, in one place.
-///
-/// Reachable in one tap from a labelled Sources button on both info screens,
-/// whichever tab you are on. The citations were previously only at the foot of
-/// the Science tab, which is not the tab that opens.
-struct SourcesView: View {
-    @Environment(\.dismiss) var dismiss
-
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                LinearGradient(colors: [Color(hex: "7f92d6"), Color(hex: "a9a3e0")],
-                               startPoint: .top, endPoint: .bottom)
-                    .ignoresSafeArea()
-
-                ScrollView {
-                    VStack(spacing: 16) {
-                        intro
-                        section("How the estimate is calculated", "function", AppReferences.model)
-                        section("The biology", "atom", AppReferences.biology)
-                        section("Where the UV data comes from", "antenna.radiowaves.left.and.right", AppReferences.data)
-                        section("Open source", "chevron.left.forwardslash.chevron.right", AppReferences.attribution)
-                        disclaimer
-                    }
-                    .padding(20)
-                }
-            }
-            .navigationTitle("Sources")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Color(hex: "7f92d6"), for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
-            .toolbarColorScheme(.dark, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Done") { dismiss() }
-                        .foregroundColor(.white)
-                        .fontWeight(.semibold)
-                }
-            }
-        }
-    }
-
-    private var intro: some View {
-        Text("Every number in SUNniDAY traces back to published research. Each source below links to the paper, with a note on what it establishes and which part of the app rests on it.")
-            .font(.system(size: 13))
-            .foregroundColor(.white.opacity(0.9))
-            .lineSpacing(3)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var disclaimer: some View {
-        Text("SUNniDAY gives estimates, not measurements. It is not medical advice. Talk to a doctor before changing sun habits or supplements.")
-            .font(.system(size: 12))
-            .foregroundColor(.white.opacity(0.75))
-            .multilineTextAlignment(.center)
-            .padding(.top, 4)
-            .padding(.horizontal, 8)
-    }
-
-    private func section(_ title: String, _ icon: String, _ references: [Reference]) -> some View {
-        InfoCard(icon: icon, title: title) {
-            VStack(alignment: .leading, spacing: 11) {
-                ForEach(references) { ReferenceLink(reference: $0) }
-            }
-        }
     }
 }

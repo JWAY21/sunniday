@@ -223,7 +223,7 @@ struct HistoryView: View {
 
                         // Trend explanation (tap "modelled reserve" for the detail)
                         if !isLoading {
-                            GlossaryText("The line is a best-guess of your body's [modelled reserve](glossary://modelled-trend) — what your recent sun has banked, allowing for the slow way vitamin D clears (right axis, \(usesMCG ? "mcg" : "IU")). Rising means you're building it up; falling means you're not keeping pace. It's an estimate, not a measurement — only a blood test shows your real level.", size: 11, opacity: 0.5)
+                            GlossaryText("The line is a best-guess of your body's [modelled reserve](glossary://modelled-trend): what your recent sun has banked, allowing for the slow way vitamin D clears (right axis, \(usesMCG ? "mcg" : "IU")). Rising means you're building it up; falling means you're not keeping pace. It's an estimate, not a measurement. Only a blood test shows your real level.", size: 11, opacity: 0.5)
                                 .multilineTextAlignment(.center)
                                 .padding(.horizontal, 28)
                         }

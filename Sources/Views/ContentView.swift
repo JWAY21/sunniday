@@ -27,7 +27,8 @@ struct ContentView: View {
     /// location authorization callback fires more than once.
     @State private var hasRequestedRemainingPermissions = false
     @State private var showInfoSheet = false
-    @State private var showLifecycleSheet = false
+    /// Where the Learn screen opens: nil resumes the last tab visited.
+    @State private var infoStartTab: LearnTab? = nil
     @State private var showHistorySheet = false
     @State private var showManualExposureSheet = false
     @State private var showSessionCompletionSheet = false
@@ -296,10 +297,13 @@ struct ContentView: View {
     
     private var headerSection: some View {
         ZStack {
-            // Easter egg: the wordmark opens the full vitamin D life cycle.
-            // Undocumented on purpose — the ⓘ button covers the everyday
-            // explanation, so this one is for the curious.
-            Button(action: { showLifecycleSheet = true }) {
+            // Easter egg: the wordmark opens the Learn screen straight on the
+            // Journey, the life cycle of vitamin D. Undocumented on purpose;
+            // everything is also under the ⓘ button.
+            Button(action: {
+                infoStartTab = .journey
+                showInfoSheet = true
+            }) {
                 Text("SUNniDAY")
                     .font(.system(size: 40, weight: .bold, design: .rounded))
                     .foregroundColor(.white)
@@ -307,12 +311,15 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
             HStack(spacing: 14) {
-                Button(action: { showInfoSheet = true }) {
+                Button(action: {
+                    infoStartTab = nil
+                    showInfoSheet = true
+                }) {
                     Image(systemName: "info.circle.fill")
                         .font(.system(size: 22))
                         .foregroundColor(.white.opacity(0.85))
                 }
-                .accessibilityLabel("How it works")
+                .accessibilityLabel("Learn about vitamin D")
                 Button(action: { showSettingsSheet = true }) {
                     Image(systemName: "gearshape.fill")
                         .font(.system(size: 20))
@@ -706,11 +713,8 @@ struct ContentView: View {
             HistoryView()
                 .environmentObject(healthManager)
         }
-        .sheet(isPresented: $showLifecycleSheet) {
-            LifecycleView()
-        }
         .sheet(isPresented: $showInfoSheet) {
-            InfoView()
+            InfoView(startAt: infoStartTab)
         }
         .sheet(isPresented: $showSettingsSheet) {
             SettingsView()
