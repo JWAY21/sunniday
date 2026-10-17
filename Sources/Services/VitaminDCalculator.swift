@@ -617,35 +617,37 @@ class VitaminDCalculator: ObservableObject {
         updateWidgetData(force: true)
     }
     
-    /// - Parameter qualityFactor: solar-elevation weighting for the moment being
-    ///   estimated. Log Past must pass the value for the hour it is logging;
-    ///   leaving it nil uses the weighting for *now*, which is only correct
-    ///   when the exposure is happening now. Logging a 9am session at dusk with
-    ///   the live factor multiplied every hour by roughly zero, producing a
-    ///   zero estimate for a real morning in the sun.
-    func calculateVitaminD(uvIndex: Double, exposureMinutes: Double, skinType: SkinType, clothingLevel: ClothingLevel, sunscreenLevel: SunscreenLevel = .none, qualityFactor: Double? = nil) -> Double {
-        // Same saturating, MED-anchored model as a live session, so a logged
-        // past session and a tracked one of equal exposure agree.
-        guard uvIndex > 0,
-              let medAtUV1 = Self.medMinutesAtUV1[skinType.rawValue],
-              medAtUV1 > 0 else { return 0 }
+    /// Vitamin-D-weighted dose for one stretch of a logged session: the MED
+    /// fraction accrued, weighted by that stretch's sun-angle quality and by
+    /// sunscreen, exactly as a live tick banks it. Sum these across the whole
+    /// session and convert the total once with `loggedSessionIU`.
+    func loggedDose(uvIndex: Double, exposureMinutes: Double,
+                    qualityFactor: Double, sunscreenLevel: SunscreenLevel) -> Double {
+        guard uvIndex > 0, exposureMinutes > 0,
+              let medAtUV1 = Self.medMinutesAtUV1[skinType.rawValue], medAtUV1 > 0
+        else { return 0 }
+        return (uvIndex / medAtUV1) * exposureMinutes
+            * qualityFactor * sunscreenLevel.uvTransmissionFactor
+    }
 
-        // Dose accrued, as a fraction of this skin type's MED at this UV,
-        // weighted for how vitamin-D-effective that UV is (solar elevation) and
-        // for sunscreen — mirroring how a live session banks each increment.
-        let medFraction = (uvIndex / medAtUV1) * exposureMinutes
-        let effectiveDose = medFraction
-            * (qualityFactor ?? currentUVQualityFactor)
-            * sunscreenLevel.uvTransmissionFactor
-
-        // No skin-pigment term — MED already encodes phototype (see yieldModifiers).
-        // Sits on top of the day's dose so a logged session earns the flatter
-        // part of the shared daily curve, exactly like a live one.
-        pendingLoggedDose = effectiveDose
+    /// What a logged session's total dose synthesises, placed on the right
+    /// day's curve, and staged for `commitLoggedDose`.
+    ///
+    /// The dose has to be summed across the session before it meets the curve.
+    /// Log Past used to convert each hourly stretch separately, each from the
+    /// same starting point, so the curve restarted every hour and a long session
+    /// never saturated: a five-hour log could exceed the most a whole day can
+    /// produce. It also staged only the last stretch's dose for banking.
+    ///
+    /// A session today sits on top of the dose already banked today. An earlier
+    /// day's accumulator isn't kept, so its curve starts fresh, rather than from
+    /// today's dose as it used to.
+    func loggedSessionIU(totalDose: Double, clothingLevel: ClothingLevel, on date: Date) -> Double {
+        let dose = max(0, totalDose)
+        let base = Calendar.current.isDateInToday(date) ? todaysDose : 0
+        pendingLoggedDose = dose
         let modifiers = clothingLevel.exposureFactor * ageFactor * currentAdaptationFactor
-        return incrementIU(from: todaysDose,
-                           to: todaysDose + effectiveDose,
-                           modifiers: modifiers)
+        return incrementIU(from: base, to: base + dose, modifiers: modifiers)
     }
 
     /// Commit a Log Past entry's dose into the day once it's actually saved.

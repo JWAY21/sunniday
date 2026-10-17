@@ -396,24 +396,31 @@ struct ManualExposureSheet: View {
                 // Store UV data points for display
                 uvDataPoints = historicalUV
                 
-                // Calculate vitamin D for each interval
-                var totalVitaminD = 0.0
-                
+                // Sum the weighted dose across the whole session, then put it
+                // on the curve once. Converting each stretch separately
+                // restarted the saturation curve every hour.
+                var totalDose = 0.0
+
                 for i in 0..<historicalUV.count {
-                    let uvIndex = historicalUV[i].uv
-                    
                     // Calculate duration for this interval
                     let intervalStart = historicalUV[i].time
                     let intervalEnd: Date
-                    
+
                     if i < historicalUV.count - 1 {
                         intervalEnd = historicalUV[i + 1].time
                     } else {
                         intervalEnd = end
                     }
-                    
+
                     let duration = intervalEnd.timeIntervalSince(intervalStart) / 60.0 // minutes
-                    
+
+                    // Trapezoidal: the mean of the readings at either end, as
+                    // the live and widget integrators use, rather than holding
+                    // the opening reading for the whole stretch.
+                    let uvIndex = i < historicalUV.count - 1
+                        ? (historicalUV[i].uv + historicalUV[i + 1].uv) / 2.0
+                        : historicalUV[i].uv
+
                     // Weight each interval by the sun's elevation at ITS OWN
                     // midpoint. Without this the estimate used the live
                     // factor for right now, so logging a morning session
@@ -424,20 +431,19 @@ struct ManualExposureSheet: View {
                     let quality = vitaminDCalculator.vitaminDQualityFactor(
                         forElevationDegrees: elevation)
 
-                    // Calculate vitamin D for this interval
-                    let vitaminD = vitaminDCalculator.calculateVitaminD(
+                    totalDose += vitaminDCalculator.loggedDose(
                         uvIndex: uvIndex,
                         exposureMinutes: duration,
-                        skinType: vitaminDCalculator.skinType,
-                        clothingLevel: selectedClothing,
-                        sunscreenLevel: selectedSunscreen,
-                        qualityFactor: quality
+                        qualityFactor: quality,
+                        sunscreenLevel: selectedSunscreen
                     )
-                    
-                    totalVitaminD += vitaminD
                 }
-                
-                calculatedVitaminD = totalVitaminD
+
+                calculatedVitaminD = vitaminDCalculator.loggedSessionIU(
+                    totalDose: totalDose,
+                    clothingLevel: selectedClothing,
+                    on: start
+                )
                 isCalculating = false
             }
         }
