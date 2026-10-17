@@ -231,9 +231,13 @@ struct SessionCompletionSheet: View {
             if reintegrated > 0 {
                 currentAmount = reintegrated
             } else {
-                // Cache unavailable — fall back to linear duration scaling.
+                // Cache unavailable — fall back to linear duration scaling,
+                // clamped to the day's ceiling. Unclamped, dragging the start
+                // time well back from a short midday session could credit
+                // more than the model allows a whole day to produce.
                 let newDuration = max(0, selectedEndTime.timeIntervalSince(selectedStartTime))
-                currentAmount = sessionAmount * (newDuration / originalDuration)
+                currentAmount = min(sessionAmount * (newDuration / originalDuration),
+                                    vitaminDCalculator.sessionHeadroomIU)
             }
         }
     }

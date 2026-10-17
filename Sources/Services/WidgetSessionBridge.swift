@@ -31,27 +31,33 @@ enum WidgetSessionBridge {
             shared.set(false, forKey: "widgetClothingChanged")
         }
 
-        // 2. Sessions ended from the widget — the widget's estimate is authoritative
+        // 2. Sessions ended from the widget. The widget records the window; the
+        //    app works out what it produced. The widget's own figure is only a
+        //    linear rate × time guess (see settleWidgetSession) and is used
+        //    solely as a ceiling-clamped fallback.
         if let pending = shared.array(forKey: "pendingWidgetSessions") as? [[String: Any]] {
             for record in pending {
-                guard let amount = record["amount"] as? Double,
+                guard let estimate = record["amount"] as? Double,
                       let start = record["start"] as? Date,
-                      amount > 0 else { continue }
+                      estimate > 0 else { continue }
+                let end = record["end"] as? Date ?? Date()
 
-                // If the app still has its own copy of this session running, drop it
-                // so it isn't saved twice.
-                if calculator.isInSun,
-                   let appStart = calculator.sessionStartTime,
-                   abs(appStart.timeIntervalSince(start)) < 120 {
-                    calculator.discardActiveSession()
-                }
-
-                // Save to Health, then refresh the base from Health. Do NOT
-                // call addManualEntry here — that would add the amount to the
-                // session accumulator on top of the freshly-read Health base
-                // and double-count the banked session.
-                healthManager.saveVitaminD(amount: amount, date: start) { _ in
-                    calculator.refreshTodayTotals(forceWidget: true)
+                Task { @MainActor in
+                    // Also drops the app's own copy of this session if it is
+                    // still running, so it isn't saved twice.
+                    let amount = await calculator.settleWidgetSession(
+                        from: start, to: end, widgetEstimate: estimate)
+                    guard amount > 0 else {
+                        calculator.refreshTodayTotals(forceWidget: true)
+                        return
+                    }
+                    // Save to Health, then refresh the base from Health. Do NOT
+                    // call addManualEntry here — that would add the amount to
+                    // the session accumulator on top of the freshly-read Health
+                    // base and double-count the banked session.
+                    healthManager.saveVitaminD(amount: amount, date: start) { _ in
+                        calculator.refreshTodayTotals(forceWidget: true)
+                    }
                 }
             }
             shared.removeObject(forKey: "pendingWidgetSessions")

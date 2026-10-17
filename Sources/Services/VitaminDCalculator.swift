@@ -760,22 +760,43 @@ class VitaminDCalculator: ObservableObject {
     ///
     /// Returns 0 when the day's UV isn't cached (caller should fall back).
     func synthesisedIU(from start: Date, to end: Date) -> Double {
-        guard end > start,
-              let uvService = uvService,
+        guard end > start, let uvService = uvService else { return 0 }
+
+        let points = uvService.historicalUVPoints(from: start, to: end, near: lastKnownLocation)
+        guard points.count >= 2 else { return 0 }
+
+        let dose = windowDose(over: points)
+        // Measured from where this session began on the day's curve, so an
+        // adjusted window replaces (not stacks on) its own contribution.
+        pendingWindowDose = dose
+        return incrementIU(from: sessionStartDayDose,
+                           to: sessionStartDayDose + dose,
+                           modifiers: yieldModifiers)
+    }
+
+    /// The last location the app resolved, for looking up UV after the fact.
+    private var lastKnownLocation: CLLocation? {
+        let lat = UserDefaults.standard.double(forKey: "lastKnownLatitude")
+        let lon = UserDefaults.standard.double(forKey: "lastKnownLongitude")
+        return (lat != 0 || lon != 0) ? CLLocation(latitude: lat, longitude: lon) : nil
+    }
+
+    /// Vitamin-D-weighted MED dose over an hourly UV timeline, integrated
+    /// trapezoidally with the same per-increment weighting a live session banks
+    /// (`doseWeighting`): solar elevation quality and sunscreen.
+    ///
+    /// Sunscreen was previously missing here, so re-integrating an SPF 50
+    /// session after editing its start time credited it as if bare-skinned,
+    /// roughly fifty times over.
+    private func windowDose(over points: [(Date, Double)]) -> Double {
+        guard points.count >= 2,
               let medAtUV1 = Self.medMinutesAtUV1[skinType.rawValue], medAtUV1 > 0
         else { return 0 }
 
-        let lat = UserDefaults.standard.double(forKey: "lastKnownLatitude")
-        let lon = UserDefaults.standard.double(forKey: "lastKnownLongitude")
-        let location = (lat != 0 || lon != 0) ? CLLocation(latitude: lat, longitude: lon) : nil
-
-        let points = uvService.historicalUVPoints(from: start, to: end, near: location)
-        guard points.count >= 2 else { return 0 }
-
         // Keep the same manual cloud override the session tracked with.
-        let overrideFactor = uvService.cloudOverrideFactor
+        let overrideFactor = uvService?.cloudOverrideFactor ?? 1.0
+        let sunscreen = sunscreenLevel.uvTransmissionFactor
 
-        // Trapezoidal integration of the elevation-weighted MED dose.
         var dose = 0.0
         for i in 0..<(points.count - 1) {
             let (t0, uv0) = points[i]
@@ -786,14 +807,76 @@ class VitaminDCalculator: ObservableObject {
             let uv = ((uv0 + uv1) / 2.0) * overrideFactor
             let quality = solarElevationDegrees(at: mid)
                 .map { vitaminDQualityFactor(forElevationDegrees: $0) } ?? 1.0
-            dose += (uv / medAtUV1) * quality * minutes
+            dose += (uv / medAtUV1) * quality * sunscreen * minutes
         }
-        // Measured from where this session began on the day's curve, so an
-        // adjusted window replaces (not stacks on) its own contribution.
-        pendingWindowDose = dose
-        return incrementIU(from: sessionStartDayDose,
-                           to: sessionStartDayDose + dose,
-                           modifiers: yieldModifiers)
+        return dose
+    }
+
+    /// The most vitamin D the rest of the day's curve can still yield from
+    /// `base`, under the current modifiers: the integral of the curve from
+    /// `base` to infinity.
+    ///
+    /// Anything that estimates an amount without integrating the curve itself
+    /// must be clamped to this. Otherwise it can record a day the model says is
+    /// physically impossible, which is exactly how a single widget session came
+    /// to write ~600 mcg to Health against a 500 mcg ceiling.
+    private func headroomIU(from base: Double) -> Double {
+        vitaminDMaxIU * exp(-vitaminDSaturationK * max(0, base)) * yieldModifiers
+    }
+
+    /// Ceiling for the session currently being finalised, for callers that
+    /// fall back to scaling an amount rather than integrating it.
+    var sessionHeadroomIU: Double { headroomIU(from: sessionStartDayDose) }
+
+    /// Work out what a session ended from the widget really produced, bank it
+    /// into the day, and return the IU to save to Health.
+    ///
+    /// The widget extension can't run this model, so its own figure is the last
+    /// in-app rate multiplied by elapsed time: a straight line with no
+    /// saturation and no sunset. A session begun at noon and ended from the
+    /// widget hours later was credited every hour at the midday rate, and the
+    /// app saved that to Health unchecked. This recomputes the window from real
+    /// hourly UV instead, falling back to the widget's figure (clamped to the
+    /// day's ceiling) only when no UV can be found for the window at all.
+    @MainActor
+    func settleWidgetSession(from start: Date, to end: Date, widgetEstimate: Double) async -> Double {
+        // If the app is still running its own copy of this session, the dose it
+        // banked while foregrounded belongs to this same window. Measure from
+        // where that copy began on the day's curve so the widget's record
+        // replaces it rather than stacking on top of it.
+        let replacingLiveCopy = isInSun
+            && sessionStartTime.map { abs($0.timeIntervalSince(start)) < 120 } == true
+        let isToday = Calendar.current.isDateInToday(start)
+        let base: Double
+        if replacingLiveCopy {
+            base = sessionStartDayDose
+        } else if isToday {
+            base = todaysDose
+        } else {
+            // A past day's own accumulator isn't kept, so start its curve fresh.
+            base = 0
+        }
+        if replacingLiveCopy { discardActiveSession() }
+
+        let ceiling = headroomIU(from: base)
+        guard end > start, let uvService = uvService else {
+            return min(max(0, widgetEstimate), ceiling)
+        }
+
+        var points = uvService.historicalUVPoints(from: start, to: end, near: lastKnownLocation)
+        if points.count < 2, let location = lastKnownLocation {
+            points = await uvService.archivedHourlyUV(from: start, to: end, near: location)
+        }
+        guard points.count >= 2 else {
+            return min(max(0, widgetEstimate), ceiling)
+        }
+
+        let dose = windowDose(over: points)
+        if isToday {
+            todaysDose = base + dose
+            updateVitaminDRate(uvIndex: lastUV)
+        }
+        return incrementIU(from: base, to: base + dose, modifiers: yieldModifiers)
     }
 
     /// MED fraction accrued per minute of exposure at a given UV.
