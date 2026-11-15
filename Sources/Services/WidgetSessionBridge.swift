@@ -42,11 +42,16 @@ enum WidgetSessionBridge {
                       estimate > 0 else { continue }
                 let end = record["end"] as? Date ?? Date()
 
+                // If the app still has its own copy of this session running,
+                // drop it so it isn't saved twice. Done here rather than in the
+                // task below, which can wait on the network: step 3 and the
+                // widget's End link both go by whether a session is running.
+                let liveDose = calculator.dropLiveCopy(ofWidgetSessionStartedAt: start)
+
                 Task { @MainActor in
-                    // Also drops the app's own copy of this session if it is
-                    // still running, so it isn't saved twice.
                     let amount = await calculator.settleWidgetSession(
-                        from: start, to: end, widgetEstimate: estimate)
+                        from: start, to: end, widgetEstimate: estimate,
+                        replacingDose: liveDose)
                     guard amount > 0 else {
                         calculator.refreshTodayTotals(forceWidget: true)
                         return

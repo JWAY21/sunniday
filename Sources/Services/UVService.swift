@@ -971,7 +971,10 @@ class UVService: ObservableObject {
         guard let url = URL(string: urlString) else { return [] }
 
         do {
-            let (data, _) = try await URLSession.shared.data(from: url)
+            // A short timeout: callers show a spinner or hold a screen back
+            // while this runs, and all of them have a fallback.
+            let request = URLRequest(url: url, timeoutInterval: 10)
+            let (data, _) = try await URLSession.shared.data(for: request)
             let decoded = try JSONDecoder().decode(ArchiveUVResponse.self, from: data)
 
             // timezone=auto returns local wall-clock stamps for the requested

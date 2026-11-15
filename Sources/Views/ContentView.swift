@@ -6,6 +6,13 @@ import WidgetKit
 import Combine
 import UserNotifications
 
+/// A request to show the Learn screen, and where it should open.
+private struct LearnPresentation: Identifiable {
+    let id = UUID()
+    /// nil resumes the last tab visited.
+    let startAt: LearnTab?
+}
+
 struct ContentView: View {
     @EnvironmentObject var locationManager: LocationManager
     @EnvironmentObject var uvService: UVService
@@ -26,9 +33,12 @@ struct ContentView: View {
     /// Stops the Health/notification prompt chain running twice when the
     /// location authorization callback fires more than once.
     @State private var hasRequestedRemainingPermissions = false
-    @State private var showInfoSheet = false
-    /// Where the Learn screen opens: nil resumes the last tab visited.
-    @State private var infoStartTab: LearnTab? = nil
+    /// Non-nil while the Learn screen is showing. The opening tab travels in
+    /// the presented item rather than in a second @State beside a Bool: that
+    /// state was read only inside the sheet's content closure, which SwiftUI
+    /// does not track, so the sheet could be built with the tab from the
+    /// previous presentation.
+    @State private var learnPresentation: LearnPresentation?
     @State private var showHistorySheet = false
     @State private var showManualExposureSheet = false
     @State private var showSessionCompletionSheet = false
@@ -207,6 +217,10 @@ struct ContentView: View {
         .onChange(of: vitaminDCalculator.isInSun) {
             handleSunToggle()
         }
+        .onChange(of: vitaminDCalculator.todaysHealthBase) {
+            // A session or Log Past entry has just been saved to Health.
+            loadTodaysTotal()
+        }
         .onChange(of: locationManager.location) { _, newLocation in
             if let location = newLocation {
                 uvService.fetchUVData(for: location)
@@ -300,10 +314,7 @@ struct ContentView: View {
             // Easter egg: the wordmark opens the Learn screen straight on the
             // Journey, the life cycle of vitamin D. Undocumented on purpose;
             // everything is also under the ⓘ button.
-            Button(action: {
-                infoStartTab = .journey
-                showInfoSheet = true
-            }) {
+            Button(action: { learnPresentation = LearnPresentation(startAt: .journey) }) {
                 Text("SUNniDAY")
                     .font(.system(size: 40, weight: .bold, design: .rounded))
                     .foregroundColor(.white)
@@ -311,10 +322,7 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
             HStack(spacing: 14) {
-                Button(action: {
-                    infoStartTab = nil
-                    showInfoSheet = true
-                }) {
+                Button(action: { learnPresentation = LearnPresentation(startAt: nil) }) {
                     Image(systemName: "info.circle.fill")
                         .font(.system(size: 22))
                         .foregroundColor(.white.opacity(0.85))
@@ -713,8 +721,8 @@ struct ContentView: View {
             HistoryView()
                 .environmentObject(healthManager)
         }
-        .sheet(isPresented: $showInfoSheet) {
-            InfoView(startAt: infoStartTab)
+        .sheet(item: $learnPresentation) { presentation in
+            InfoView(startAt: presentation.startAt)
         }
         .sheet(isPresented: $showSettingsSheet) {
             SettingsView()
@@ -1126,16 +1134,22 @@ struct ContentView: View {
             vitaminDCalculator.syncWidgetSessionState()
             return
         }
-        vitaminDCalculator.catchUpNow()
+        Task { @MainActor in
+            // Bring the total up to now first. On a cold launch that can mean
+            // fetching the UV for the hours since the widget's Begin, so the
+            // screen is shown with the real figure rather than zero.
+            await vitaminDCalculator.catchUp()
+            guard vitaminDCalculator.isInSun, !showSessionCompletionSheet else { return }
 
-        if vitaminDCalculator.sessionVitaminD > 0 {
-            pendingSessionStartTime = vitaminDCalculator.sessionStartTime
-            pendingSessionAmount = vitaminDCalculator.sessionVitaminD
-            showSessionCompletionSheet = true
-        } else {
-            // Nothing synthesised (it ran wholly after sunset, say): end it with
-            // nothing to save, exactly as the in-app button would.
-            vitaminDCalculator.toggleSunExposure(uvIndex: uvService.currentUV)
+            if vitaminDCalculator.sessionVitaminD > 0 {
+                pendingSessionStartTime = vitaminDCalculator.sessionStartTime
+                pendingSessionAmount = vitaminDCalculator.sessionVitaminD
+                showSessionCompletionSheet = true
+            } else {
+                // Nothing synthesised (it ran wholly after sunset, say): end it
+                // with nothing to save, exactly as the in-app button would.
+                vitaminDCalculator.toggleSunExposure(uvIndex: uvService.currentUV)
+            }
         }
     }
     

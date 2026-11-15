@@ -112,7 +112,7 @@ struct EndSessionIntent: AppIntent {
             // (IU per hour). The app reconciles this record into Health on next open.
             let ratePerHour = shared.double(forKey: "vitaminDRate")
             let elapsedHours = max(0, Date().timeIntervalSince(start)) / 3600.0
-            let amount = ratePerHour * elapsedHours
+            let amount = cappedAtDayCeiling(ratePerHour * elapsedHours, shared)
 
             if amount > 0 {
                 var pending = shared.array(forKey: "pendingWidgetSessions") as? [[String: Any]] ?? []
@@ -143,6 +143,14 @@ struct CycleClothingIntent: AppIntent {
         WidgetCenter.shared.reloadAllTimelines()
         return .result()
     }
+}
+
+/// Caps a straight-line rate × time estimate at the most the app says one day
+/// can produce. The widget can't run the saturating model, so without this a
+/// session left running showed (and, via the intent, proposed) impossible totals.
+private func cappedAtDayCeiling(_ iu: Double, _ shared: UserDefaults?) -> Double {
+    let ceiling = shared?.double(forKey: "dayCeilingIU") ?? 0
+    return ceiling > 0 ? min(iu, ceiling) : iu
 }
 
 // MARK: - Timeline
@@ -217,7 +225,7 @@ struct SessionWidgetView: View {
     private var sessionAmountIU: Double {
         guard let start = entry.sessionStart else { return 0 }
         let elapsedHours = max(0, entry.date.timeIntervalSince(start)) / 3600.0
-        return entry.ratePerHour * elapsedHours
+        return cappedAtDayCeiling(entry.ratePerHour * elapsedHours, sharedDefaults())
     }
 
     private var formattedSessionAmount: String { format(iu: sessionAmountIU) }

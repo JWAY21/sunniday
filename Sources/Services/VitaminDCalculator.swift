@@ -193,7 +193,10 @@ class VitaminDCalculator: ObservableObject {
     private var pendingWindowDose: Double = 0
     private var lastWidgetUpdateTime: Date?
     private let widgetUpdateThrottle: TimeInterval = 60.0
-    private var todaysHealthBase: Double = 0.0
+    /// Today's total as last read from Health. Published so the main screen
+    /// can refresh its Today figure as soon as a save lands, rather than on
+    /// its next once-a-minute tick.
+    @Published private(set) var todaysHealthBase: Double = 0.0
     private var lastHealthBaseRefreshTime: Date?
     private let healthBaseRefreshInterval: TimeInterval = 900.0 // 15 min
     #if DEBUG
@@ -326,8 +329,10 @@ class VitaminDCalculator: ObservableObject {
                     let currentUV = self.lastUV
                     self.updateVitaminD(uvIndex: currentUV)
                 }
-                // Update immediately
-                self.updateVitaminD(uvIndex: self.lastUV)
+                // Update immediately. The stretch spent in the background is
+                // banked from its own hourly UV, not all at the one reading
+                // held when the app was left.
+                Task { @MainActor in await self.catchUp() }
             }
         }
     }
@@ -358,7 +363,11 @@ class VitaminDCalculator: ObservableObject {
         Self.logger.debug("Session start UV=\(uvIndex, privacy: .public)")
         #endif
         
-        // Update every second for real-time display
+        // Update every second for real-time display. Invalidate first: this
+        // is also called for a session that is already running (restored at
+        // launch, or just adopted from the widget), and replacing the
+        // reference alone left the old timer firing for the life of the app.
+        timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self = self else { return }
             // Use the current UV from UVService, not lastUV
@@ -515,7 +524,10 @@ class VitaminDCalculator: ObservableObject {
         // noon and picked up at dusk was credited entirely at dusk's near-zero
         // UV, so a long afternoon in the sun could record almost nothing.
         if !bankElapsedFromCachedUV(from: startDate, to: Date()) {
-            lastUpdateTime = startDate   // no cached UV: fall back to the tick's catch-up
+            // Not cached (the app hasn't fetched UV for today yet). Leave the
+            // gap open and let the catch-up fetch that stretch's UV.
+            lastUpdateTime = startDate
+            Task { @MainActor in await self.catchUp() }
         }
         saveActiveSession()
         writeSessionState()
@@ -529,18 +541,22 @@ class VitaminDCalculator: ObservableObject {
         let points = uvService.historicalUVPoints(from: start, to: end, near: lastKnownLocation)
         guard points.count >= 2 else { return false }
 
-        let dose = windowDoses(over: points)
+        bank(windowDoses(over: points))
+        lastUpdateTime = end
+        return true
+    }
+
+    /// Add a dose to the running session and the day, as a tick does.
+    private func bank(_ dose: (med: Double, weighted: Double)) {
         cumulativeMEDFraction += dose.med
         cumulativeVitaminDDose += dose.weighted
         todaysDose += dose.weighted
-        lastUpdateTime = end
         sessionVitaminD = incrementIU(from: sessionStartDayDose,
                                       to: todaysDose,
                                       modifiers: yieldModifiers)
             + manualSessionAdjustment
         checkBurnWarning()
         updateVitaminDRate(uvIndex: lastUV)
-        return true
     }
 
     /// Re-publish the session state to the widget. Used when the widget asked
@@ -552,12 +568,75 @@ class VitaminDCalculator: ObservableObject {
         updateWidgetData(force: true)
     }
 
-    /// Bring a running session's total up to this moment, for showing it the
-    /// instant the app opens (from the widget's End) rather than a second later
-    /// when the timer's first tick lands.
-    func catchUpNow() {
-        updateVitaminD(uvIndex: lastUV)
+    /// Bring a running session's total up to this moment.
+    ///
+    /// A stretch the timer was not running for (the app was suspended, was
+    /// relaunched mid-session, or the session was begun on the widget) is
+    /// banked from that stretch's own hourly UV: the cache first, then the
+    /// archive. Left to a single tick it was credited entirely at whatever
+    /// reading was on hand. A session begun at noon and opened at dusk was
+    /// credited at dusk's UV; one opened on a cold launch, before the first
+    /// fetch returned, was credited at zero and silently lost.
+    ///
+    /// Concurrent callers share one catch-up, so the widget's End link can
+    /// await the one adoption already started.
+    @MainActor
+    func catchUp() async {
+        if let running = catchUpTask {
+            await running.value
+            return
+        }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.performCatchUp()
+        }
+        catchUpTask = task
+        await task.value
+        catchUpTask = nil
     }
+
+    private var catchUpTask: Task<Void, Never>?
+
+    @MainActor
+    private func performCatchUp() async {
+        guard isInSun else { return }
+        let now = Date()
+        guard let last = lastUpdateTime,
+              now.timeIntervalSince(last) > Self.catchUpGapThreshold else {
+            updateVitaminD(uvIndex: lastUV)
+            return
+        }
+        if bankElapsedFromCachedUV(from: last, to: now) {
+            saveActiveSession()
+            return
+        }
+
+        // Not cached. Claim the gap now, so the timer's next tick doesn't
+        // credit it at a single reading while the archive is being asked.
+        let session = sessionStartTime
+        lastUpdateTime = now
+        var points: [(Date, Double)] = []
+        if let uvService = uvService, let location = lastKnownLocation {
+            points = await uvService.archivedHourlyUV(from: last, to: now, near: location)
+        }
+        // The session may have been ended or replaced while that was awaited.
+        guard isInSun, sessionStartTime == session else { return }
+
+        if points.count >= 2 {
+            bank(windowDoses(over: points))
+        } else {
+            // No UV to be had for the stretch (offline, say). Credit it at the
+            // reading on hand, as the tick would have.
+            let med = medFractionPerMinute(uvIndex: lastUV) * now.timeIntervalSince(last) / 60.0
+            bank((med: med, weighted: med * doseWeighting))
+        }
+        saveActiveSession()
+    }
+
+    /// Longest gap between ticks still credited at the single last UV reading.
+    /// Anything longer means the timer was not running, and is integrated from
+    /// hourly UV instead.
+    private static let catchUpGapThreshold: TimeInterval = 60
 
     /// End the in-app session without saving — used when a widget End action
     /// already produced the authoritative record for the same session.
@@ -567,8 +646,32 @@ class VitaminDCalculator: ObservableObject {
     /// the exposure genuinely happened, so the banked dose must stay.
     func discardActiveSession() {
         guard isInSun else { return }
+        // Cleared before isInSun flips. A non-zero total with tracking off is
+        // what the main screen reads as "a session just ended, review it", so
+        // leaving it set presented the completion sheet for a session that no
+        // longer exists, and kept it in the widget's total for today on top of
+        // the copy saved to Health.
+        sessionVitaminD = 0
         isInSun = false
         stopSession()
+    }
+
+    /// Drop the app's own running copy of a session the widget has ended, and
+    /// return the dose that copy banked into the day (0 when there is no such
+    /// copy). `settleWidgetSession` replaces that dose with the window's own.
+    ///
+    /// Synchronous, and separate from the settling, because settling can wait
+    /// on the UV archive. Left until then, the copy still counted as a running
+    /// session for everything that ran in between: a newer session begun on the
+    /// widget was not adopted, and the widget's End link opened the review
+    /// screen for a session that was about to be saved without it.
+    func dropLiveCopy(ofWidgetSessionStartedAt start: Date) -> Double {
+        guard isInSun,
+              let appStart = sessionStartTime,
+              abs(appStart.timeIntervalSince(start)) < 120 else { return 0 }
+        let banked = max(0, todaysDose - sessionStartDayDose)
+        discardActiveSession()
+        return banked
     }
 
     /// End a session and un-bank everything it accrued.
@@ -607,10 +710,11 @@ class VitaminDCalculator: ObservableObject {
             updateWidgetData(force: true)
             return
         }
-        // Tracked separately so an active session's per-tick recompute (which
-        // derives synthesis from the accumulated dose) doesn't discard it.
-        manualSessionAdjustment += amount
-        sessionVitaminD += amount
+        // The entry is its own Health record, and Today is read from Health.
+        // It used to be added to the session total as well, which is shown on
+        // top of the Health figure: with no session running to clear it, a
+        // logged entry counted twice in Today (and on the widget) and sat in
+        // the Session tile until the next session began.
         commitLoggedDose()
 
         // Update widget data to reflect the new total
@@ -863,8 +967,13 @@ class VitaminDCalculator: ObservableObject {
             guard minutes > 0 else { continue }
             let mid = t0.addingTimeInterval(t1.timeIntervalSince(t0) / 2)
             let uv = ((uv0 + uv1) / 2.0) * overrideFactor
+            // Sun times aren't loaded until the first UV fetch returns, and
+            // widget sessions are adopted and settled at launch, before it
+            // does. Fall back as the live tick does rather than to full
+            // credit, which counted early-morning and evening sun as midday's.
             let quality = solarElevationDegrees(at: mid)
-                .map { vitaminDQualityFactor(forElevationDegrees: $0) } ?? 1.0
+                .map { vitaminDQualityFactor(forElevationDegrees: $0) }
+                ?? legacyTimeOfDayQualityFactor(at: mid)
             let stepMED = (uv / medAtUV1) * minutes
             med += stepMED
             weighted += stepMED * quality * sunscreen
@@ -898,45 +1007,77 @@ class VitaminDCalculator: ObservableObject {
     /// app saved that to Health unchecked. This recomputes the window from real
     /// hourly UV instead, falling back to the widget's figure (clamped to the
     /// day's ceiling) only when no UV can be found for the window at all.
+    ///
+    /// - Parameter liveDose: what the app's own copy of this session had banked
+    ///   into the day before it was dropped (`dropLiveCopy`). That dose belongs
+    ///   to this same window, so the settled dose replaces it rather than
+    ///   stacking on top of it.
     @MainActor
-    func settleWidgetSession(from start: Date, to end: Date, widgetEstimate: Double) async -> Double {
-        // If the app is still running its own copy of this session, the dose it
-        // banked while foregrounded belongs to this same window. Measure from
-        // where that copy began on the day's curve so the widget's record
-        // replaces it rather than stacking on top of it.
-        let replacingLiveCopy = isInSun
-            && sessionStartTime.map { abs($0.timeIntervalSince(start)) < 120 } == true
+    func settleWidgetSession(from start: Date, to end: Date, widgetEstimate: Double,
+                             replacingDose liveDose: Double = 0) async -> Double {
         let isToday = Calendar.current.isDateInToday(start)
-        let base: Double
-        if replacingLiveCopy {
-            base = sessionStartDayDose
-        } else if isToday {
-            base = todaysDose
-        } else {
+
+        var points: [(Date, Double)] = []
+        if end > start, let uvService = uvService {
+            points = uvService.historicalUVPoints(from: start, to: end, near: lastKnownLocation)
+            if points.count < 2, let location = lastKnownLocation {
+                points = await uvService.archivedHourlyUV(from: start, to: end, near: location)
+            }
+        }
+        let hasUV = points.count >= 2
+
+        guard isToday else {
             // A past day's own accumulator isn't kept, so start its curve fresh.
-            base = 0
-        }
-        if replacingLiveCopy { discardActiveSession() }
-
-        let ceiling = headroomIU(from: base)
-        guard end > start, let uvService = uvService else {
-            return min(max(0, widgetEstimate), ceiling)
+            guard hasUV else { return min(max(0, widgetEstimate), headroomIU(from: 0)) }
+            return incrementIU(from: 0, to: windowDose(over: points), modifiers: yieldModifiers)
         }
 
-        var points = uvService.historicalUVPoints(from: start, to: end, near: lastKnownLocation)
-        if points.count < 2, let location = lastKnownLocation {
-            points = await uvService.archivedHourlyUV(from: start, to: end, near: location)
-        }
-        guard points.count >= 2 else {
-            return min(max(0, widgetEstimate), ceiling)
+        // Where this window starts on today's curve. Read only now, after the
+        // archive fetch: that can suspend, and another settled record or a
+        // running session may have banked dose in the meantime, which a figure
+        // captured beforehand would then overwrite.
+        //
+        // If a different session is running (one adopted from the widget, or
+        // begun in the app since), this window came before it, so it takes that
+        // session's place on the curve and the session moves along by the same
+        // amount. Banked on top instead, the running session's total, measured
+        // from its start to the day's dose, would absorb this window's dose and
+        // save it to Health a second time.
+        let otherSessionRunning = isInSun
+        let base = max(0, (otherSessionRunning ? sessionStartDayDose : todaysDose) - liveDose)
+
+        let amount: Double
+        let dose: Double
+        if hasUV {
+            dose = windowDose(over: points)
+            amount = incrementIU(from: base, to: base + dose, modifiers: yieldModifiers)
+        } else {
+            amount = min(max(0, widgetEstimate), headroomIU(from: base))
+            // The amount still has to move the day along its curve, or later
+            // sessions today would start from too low a point and the day could
+            // total more than its ceiling. Keep what the app's own copy banked
+            // if there was one; otherwise bank the dose the amount implies.
+            dose = liveDose > 0 ? liveDose : doseYielding(amount, from: base)
         }
 
-        let dose = windowDose(over: points)
-        if isToday {
-            todaysDose = base + dose
-            updateVitaminDRate(uvIndex: lastUV)
+        let delta = dose - liveDose
+        todaysDose += delta
+        if otherSessionRunning {
+            sessionStartDayDose = max(0, sessionStartDayDose + delta)
+            saveActiveSession()
         }
-        return incrementIU(from: base, to: base + dose, modifiers: yieldModifiers)
+        updateVitaminDRate(uvIndex: lastUV)
+        return amount
+    }
+
+    /// The dose that yields `iu` when added at `base` on the day's curve: the
+    /// inverse of `incrementIU`, for banking an amount that was estimated
+    /// rather than integrated. Capped just short of the ceiling, where the
+    /// inverse runs off to infinity.
+    private func doseYielding(_ iu: Double, from base: Double) -> Double {
+        let headroom = headroomIU(from: base)
+        guard iu > 0, headroom > 0 else { return 0 }
+        return -log(1 - min(iu / headroom, 0.999)) / vitaminDSaturationK
     }
 
     /// MED fraction accrued per minute of exposure at a given UV.
@@ -1087,8 +1228,13 @@ class VitaminDCalculator: ObservableObject {
         }
         healthManager?.readVitaminDIntake(from: startOfDay, to: endOfDay) { [weak self] total, _ in
             guard let self = self else { return }
+            let changed = total != self.todaysHealthBase
             self.todaysHealthBase = total
             self.lastHealthBaseRefreshTime = Date()
+            // The read is asynchronous, so whoever asked for it has already
+            // written the widget's totals from the previous figure. Write them
+            // again now that the real one is in.
+            if changed { self.updateWidgetData(force: true) }
         }
     }
 
@@ -1116,6 +1262,10 @@ class VitaminDCalculator: ObservableObject {
             sharedDefaults?.set(uvService.currentUV, forKey: "currentUV")
         }
         sharedDefaults?.set(currentVitaminDRate, forKey: "vitaminDRate")
+        // The most one day can produce under the current settings. The widget
+        // estimates a running session as rate × time, a straight line, and
+        // caps it at this so a long session can't show an impossible figure.
+        sharedDefaults?.set(headroomIU(from: 0), forKey: "dayCeilingIU")
         // Don't clobber a clothing change made on the widget that the app
         // hasn't reconciled yet — same race as isTracking above, where a
         // periodic refresh would overwrite the widget's fresh value.
