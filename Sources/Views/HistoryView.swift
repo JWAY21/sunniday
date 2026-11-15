@@ -329,6 +329,9 @@ struct HistoryView: View {
     /// Axis tick labels — always whole to avoid clutter.
     private func formatValue(_ value: Double) -> String {
         if value == 0  { return "0" }
+        // Small fractional ticks keep a decimal. Rounded to whole numbers, an
+        // empty chart's 0.5 and 1 both read "1", which every new user saw.
+        if value < 10, value != value.rounded() { return String(format: "%.1f", value) }
         if value < 1000 { return "\(Int(value.rounded()))" }
         let f = NumberFormatter()
         f.numberStyle = .decimal

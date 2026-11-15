@@ -7,6 +7,7 @@ struct ManualExposureSheet: View {
     @EnvironmentObject var uvService: UVService
     @EnvironmentObject var locationManager: LocationManager
     @EnvironmentObject var healthManager: HealthManager
+    @AppStorage("usesMCG") private var usesMCG = false
     
     @State private var sessionDate: Date = Calendar.current.startOfDay(for: Date())
     @State private var startTime = Date()
@@ -62,12 +63,13 @@ struct ManualExposureSheet: View {
 
     private var formattedAmount: String {
         if calculatedVitaminD <= 0 { return "--" }
-        if calculatedVitaminD < 1000 { return "\(Int(calculatedVitaminD)) IU" }
-        if calculatedVitaminD < 100000 {
-            let f = NumberFormatter(); f.numberStyle = .decimal; f.maximumFractionDigits = 0
-            return "\(f.string(from: NSNumber(value: calculatedVitaminD)) ?? "\(Int(calculatedVitaminD))") IU"
-        }
-        return String(format: "%.0fK IU", calculatedVitaminD / 1000)
+        // In the unit chosen on the main screen (40 IU = 1 mcg); this sheet
+        // used to show IU regardless.
+        let value = usesMCG ? calculatedVitaminD / 40.0 : calculatedVitaminD
+        let unit = usesMCG ? "mcg" : "IU"
+        if usesMCG && value < 100 { return String(format: "%.1f \(unit)", value) }
+        let f = NumberFormatter(); f.numberStyle = .decimal; f.maximumFractionDigits = 0
+        return "\(f.string(from: NSNumber(value: value)) ?? "\(Int(value))") \(unit)"
     }
 
     var body: some View {
@@ -84,15 +86,10 @@ struct ManualExposureSheet: View {
                 VStack(spacing: 0) {
                 ScrollView {
                     VStack(spacing: 24) {
-                    // Header icon
-                    VStack(spacing: 20) {
-                        Image(systemName: "sun.max.fill")
-                            .font(.system(size: 60))
-                            .foregroundColor(.yellow)
-                            .symbolEffect(.pulse)
-                            .padding(.top, 10)
-                    }
-                    
+                    // No header icon: with the estimate and Save pinned below,
+                    // the decorative sun cost the height that keeps the
+                    // clothing and sunscreen row in view.
+
                     // Date + time selection
                     VStack(spacing: 16) {
                         // Date picker
@@ -236,12 +233,7 @@ struct ManualExposureSheet: View {
                     }
                     
                     // Result display
-                    if isCalculating {
-                        ProgressView("Calculating...")
-                            .progressViewStyle(CircularProgressViewStyle())
-                            .padding()
-                            .frame(maxWidth: .infinity)
-                    } else {
+                    if !isCalculating {
                         if !uvDataPoints.isEmpty {
                         VStack(spacing: 16) {
                             Text("UV DURING EXPOSURE")
@@ -273,73 +265,70 @@ struct ManualExposureSheet: View {
                         .background(Color.black.opacity(0.2))
                         .cornerRadius(12)
                         }
-
-                        // Summary + Save card. Deliberately outside any
-                        // "estimate > 0" condition: a zero estimate is a real
-                        // answer (the sun was down), and hiding the whole card
-                        // left the sheet showing nothing but a Cancel button,
-                        // which reads as the feature being broken.
-                        VStack(spacing: 12) {
-                            // Summary just above the Save button (no surrounding box)
-                            VStack(spacing: 6) {
-                                Text("VITAMIN D ESTIMATE")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundColor(.white.opacity(0.6))
-                                    .tracking(1.2)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.7)
-                                    .allowsTightening(true)
-                                Text(formattedAmount)
-                                    .font(.system(size: 28, weight: .bold, design: .rounded))
-                                    .foregroundColor(.white)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.7)
-                                    .allowsTightening(true)
-                                if calculatedVitaminD <= 0, let reason = zeroEstimateReason {
-                                    Text(reason)
-                                        .font(.caption2)
-                                        .foregroundColor(.white.opacity(0.7))
-                                        .multilineTextAlignment(.center)
-                                        .padding(.top, 2)
-                                }
-                            }
-                            .frame(maxWidth: .infinity)
-
-                            // Save button
-                            Button(action: saveToHealth) {
-                                Text("Save")
-                                    .font(.system(size: 18, weight: .semibold))
-                                .foregroundColor(.white)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 16)
-                                .background(Color.white.opacity(0.2))
-                                .cornerRadius(15)
-                            }
-                            .disabled(isCalculating || calculatedVitaminD <= 0)
-                        }
-                        .padding()
-                        .background(Color.black.opacity(0.2))
-                        .cornerRadius(12)
                     }
                 }
                 .padding(.horizontal, 20)
+                .padding(.top, 8)
                 }
                 .scrollBounceBehavior(.basedOnSize)
 
-                // Cancel stays pinned below the scroll area. It used to sit
-                // inside the ScrollView, so on a short window (an iPad
-                // compatibility window, or landscape) it fell off the bottom
-                // and the wheel pickers above swallowed the drag needed to
-                // scroll down to it.
-                Button(action: { dismiss() }) {
-                    Text("Cancel")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundColor(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
+                // The estimate, Save and Cancel stay pinned below the scroll
+                // area. They used to sit at the end of the scrolling content,
+                // which on every iPhone put the estimate and Save entirely
+                // below the fold when the sheet opened: it showed pickers and
+                // a Cancel button, nothing hinted there was more, and the
+                // wheel pickers swallowed most drags that would have scrolled
+                // to it. Testers reported it as "no save function".
+                VStack(spacing: 10) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("VITAMIN D ESTIMATE")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundColor(.white.opacity(0.6))
+                            .tracking(1.2)
+                        Spacer()
+                        if isCalculating {
+                            ProgressView().tint(.white)
+                        } else {
+                            Text(formattedAmount)
+                                .font(.system(size: 24, weight: .bold, design: .rounded))
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                        }
+                    }
+
+                    // A zero estimate is a real answer (the sun was down), so
+                    // say why rather than showing a dash and a dead button.
+                    if !isCalculating, let reason = zeroEstimateReason {
+                        Text(reason)
+                            .font(.caption2)
+                            .foregroundColor(.white.opacity(0.7))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+
+                    Button(action: saveToHealth) {
+                        Text("Save")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(Color.white.opacity(0.2))
+                            .cornerRadius(15)
+                    }
+                    .disabled(isCalculating || calculatedVitaminD <= 0)
+                    .opacity(isCalculating || calculatedVitaminD <= 0 ? 0.5 : 1)
+
+                    Button(action: { dismiss() }) {
+                        Text("Cancel")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                    }
                 }
                 .padding(.horizontal, 20)
-                .padding(.bottom, 20)
+                .padding(.top, 12)
+                .padding(.bottom, 16)
                 }
             }
             .navigationTitle("Log Past Exposure")
@@ -354,6 +343,10 @@ struct ManualExposureSheet: View {
             sessionDate = calendar.startOfDay(for: now)
             startTime   = now.addingTimeInterval(-3600) // 1 hour ago
             endTime     = now
+            // Start from what's set on the main screen. These used to open as
+            // Light and None whatever the user had chosen there.
+            selectedClothing = vitaminDCalculator.clothingLevel
+            selectedSunscreen = vitaminDCalculator.sunscreenLevel
             calculateVitaminD()
         }
     }
