@@ -217,6 +217,12 @@ struct ContentView: View {
         .onChange(of: vitaminDCalculator.isInSun) {
             handleSunToggle()
         }
+        .onChange(of: vitaminDCalculator.watchSettingsSignature) {
+            WatchSync.shared.push(vitaminDCalculator.watchSettings)
+        }
+        .onChange(of: usesMCG) {
+            WatchSync.shared.push(vitaminDCalculator.watchSettings)
+        }
         .onChange(of: vitaminDCalculator.todaysHealthBase) {
             // A session or Log Past entry has just been saved to Health.
             loadTodaysTotal()
@@ -933,6 +939,9 @@ struct ContentView: View {
     }
 
     private func setupApp() {
+        WatchSync.shared.activate()
+        WatchSync.shared.push(vitaminDCalculator.watchSettings)
+
         // Permissions are requested one at a time. Asking for all three at
         // once stacked the notification and location alerts on top of the
         // Health sheet at first launch, leaving the Health sheet unreachable

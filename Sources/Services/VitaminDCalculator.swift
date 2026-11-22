@@ -7,103 +7,6 @@ import WidgetKit
 import UIKit
 import OSLog
 
-enum ClothingLevel: Int, CaseIterable {
-    case none = -1
-    case minimal = 0
-    case light = 1
-    case moderate = 2
-    case heavy = 3
-    
-    var description: String {
-        switch self {
-        case .none: return "Nude!"
-        case .minimal: return "Minimal (swimwear)"
-        case .light: return "Light (shorts, tee)"
-        case .moderate: return "Moderate (pants, tee)"
-        case .heavy: return "Heavy (pants, sleeves)"
-        }
-    }
-    
-    var shortDescription: String {
-        switch self {
-        case .none: return "Nude!"
-        case .minimal: return "Minimal"
-        case .light: return "Light"
-        case .moderate: return "Moderate"
-        case .heavy: return "Heavy"
-        }
-    }
-    
-    var exposureFactor: Double {
-        switch self {
-        case .none: return 1.0
-        case .minimal: return 0.80
-        case .light: return 0.50
-        case .moderate: return 0.30
-        case .heavy: return 0.10
-        }
-    }
-}
-
-enum SunscreenLevel: Int, CaseIterable {
-    case none = 0
-    case spf15 = 15
-    case spf30 = 30
-    case spf50 = 50
-    case spf100 = 100
-    
-    var description: String {
-        switch self {
-        case .none: return "None"
-        case .spf15: return "SPF 15"
-        case .spf30: return "SPF 30"
-        case .spf50: return "SPF 50"
-        case .spf100: return "SPF 100+"
-        }
-    }
-    
-    var uvTransmissionFactor: Double {
-        switch self {
-        case .none: return 1.0      // 100% UV passes through
-        case .spf15: return 0.07    // ~7% UV passes through (blocks 93%)
-        case .spf30: return 0.03    // ~3% UV passes through (blocks 97%)
-        case .spf50: return 0.02    // ~2% UV passes through (blocks 98%)
-        case .spf100: return 0.01   // ~1% UV passes through (blocks 99%)
-        }
-    }
-}
-
-enum SkinType: Int, CaseIterable {
-    case type1 = 1
-    case type2 = 2
-    case type3 = 3
-    case type4 = 4
-    case type5 = 5
-    case type6 = 6
-    
-    var description: String {
-        switch self {
-        case .type1: return "Very fair"
-        case .type2: return "Fair"
-        case .type3: return "Light"
-        case .type4: return "Medium"
-        case .type5: return "Dark"
-        case .type6: return "Very dark"
-        }
-    }
-    
-    var vitaminDFactor: Double {
-        switch self {
-        case .type1: return 1.25   // Very fair produces more
-        case .type2: return 1.1    // Fair produces more
-        case .type3: return 1.0    // Light skin is reference
-        case .type4: return 0.7    // Medium skin
-        case .type5: return 0.4    // Dark skin
-        case .type6: return 0.2    // Very dark skin
-        }
-    }
-}
-
 class VitaminDCalculator: ObservableObject {
     @Published var isInSun = false
     @Published var clothingLevel: ClothingLevel = .light {
@@ -228,13 +131,13 @@ class VitaminDCalculator: ObservableObject {
     // Which reproduces the literature anchors:
     //   ¼ MED over ¼ body → ~1,280 IU   (Holick's rule ~1,000 lamp / ~1,250 solar)
     //   1 MED whole body  → ~15,000 IU  (Holick 10,000–25,000)
-    private let vitaminDMaxIU = 25000.0
-    private let vitaminDSaturationK = 0.92
+    // The constants and pure maths live in SunModel (Shared/), which the watch
+    // app also compiles, so the two can never compute different numbers.
+    private let vitaminDMaxIU = SunModel.dmaxIU
+    private let vitaminDSaturationK = SunModel.saturationK
 
     /// MED minutes at UV index 1 by Fitzpatrick type. Must match UVService.
-    static let medMinutesAtUV1: [Int: Double] = [
-        1: 150.0, 2: 250.0, 3: 425.0, 4: 600.0, 5: 850.0, 6: 1100.0
-    ]
+    static let medMinutesAtUV1 = SunModel.medMinutesAtUV1
     
     init() {
         loadUserPreferences()
@@ -568,6 +471,25 @@ class VitaminDCalculator: ObservableObject {
         updateWidgetData(force: true)
     }
 
+    /// The settings the watch app mirrors. See WatchSync.
+    var watchSettings: [String: Any] {
+        var settings: [String: Any] = [
+            "skinType": skinType.rawValue,
+            "clothingLevel": clothingLevel.rawValue,
+            "sunscreenLevel": sunscreenLevel.rawValue,
+            "adaptationFactor": currentAdaptationFactor,
+            "usesMCG": UserDefaults.standard.bool(forKey: "usesMCG")
+        ]
+        if let birthYear { settings["birthYear"] = birthYear }
+        return settings
+    }
+
+    /// Changes whenever any of `watchSettings` does, for SwiftUI to watch.
+    var watchSettingsSignature: String {
+        "\(skinType.rawValue)|\(clothingLevel.rawValue)|\(sunscreenLevel.rawValue)|"
+            + "\(birthYear ?? 0)|\(currentAdaptationFactor)|\(UserDefaults.standard.bool(forKey: "usesMCG"))"
+    }
+
     /// Bring a running session's total up to this moment.
     ///
     /// A stretch the timer was not running for (the app was suspended, was
@@ -824,13 +746,13 @@ class VitaminDCalculator: ObservableObject {
     /// Whole-body vitamin D (IU) synthesised at a cumulative MED fraction,
     /// before body-surface and physiological modifiers.
     private func synthesisedIU(atMEDFraction m: Double) -> Double {
-        vitaminDMaxIU * (1 - exp(-vitaminDSaturationK * max(0, m)))
+        SunModel.synthesisedIU(atMEDFraction: m)
     }
 
     /// Marginal synthesis per additional MED fraction — the slope of the
     /// saturating curve, used for the live "potential" rate display.
     private func marginalIUPerMED(atMEDFraction m: Double) -> Double {
-        vitaminDMaxIU * vitaminDSaturationK * exp(-vitaminDSaturationK * max(0, m))
+        SunModel.marginalIUPerMED(atMEDFraction: m)
     }
 
     /// Vitamin D synthesis decreases with age as cutaneous 7-dehydrocholesterol
@@ -843,9 +765,7 @@ class VitaminDCalculator: ObservableObject {
     /// overnight.) Note the age decline itself is contested — see the info
     /// screen's limitations.
     private var ageFactor: Double {
-        guard let age = userAge else { return 1.0 }
-        let declined = 1.0 - Double(age - 20) * 0.015
-        return min(1.0, max(0.25, declined))
+        SunModel.ageFactor(age: userAge)
     }
 
     /// Weights an erythemal dose increment into a vitamin-D-effective one.
@@ -900,7 +820,7 @@ class VitaminDCalculator: ObservableObject {
 
     /// Synthesis earned by moving along the shared daily curve from `d0` to `d1`.
     private func incrementIU(from d0: Double, to d1: Double, modifiers: Double) -> Double {
-        max(0, synthesisedIU(atMEDFraction: d1) - synthesisedIU(atMEDFraction: d0)) * modifiers
+        SunModel.incrementIU(from: d0, to: d1, modifiers: modifiers)
     }
 
     /// Re-integrate synthesised vitamin D (IU) over an arbitrary window earlier
@@ -990,7 +910,7 @@ class VitaminDCalculator: ObservableObject {
     /// physically impossible, which is exactly how a single widget session came
     /// to write ~600 mcg to Health against a 500 mcg ceiling.
     private func headroomIU(from base: Double) -> Double {
-        vitaminDMaxIU * exp(-vitaminDSaturationK * max(0, base)) * yieldModifiers
+        SunModel.headroomIU(from: base, modifiers: yieldModifiers)
     }
 
     /// Ceiling for the session currently being finalised, for callers that
@@ -1075,9 +995,7 @@ class VitaminDCalculator: ObservableObject {
     /// rather than integrated. Capped just short of the ceiling, where the
     /// inverse runs off to infinity.
     private func doseYielding(_ iu: Double, from base: Double) -> Double {
-        let headroom = headroomIU(from: base)
-        guard iu > 0, headroom > 0 else { return 0 }
-        return -log(1 - min(iu / headroom, 0.999)) / vitaminDSaturationK
+        SunModel.doseYielding(iu, from: base, modifiers: yieldModifiers)
     }
 
     /// MED fraction accrued per minute of exposure at a given UV.
@@ -1132,10 +1050,7 @@ class VitaminDCalculator: ObservableObject {
     /// The elevation→yield curve itself. Exposed so the info screen can chart
     /// the exact function the model uses rather than re-deriving it.
     func vitaminDQualityFactor(forElevationDegrees elevation: Double) -> Double {
-        guard elevation > 0 else { return 0.0 }   // sun below horizon
-        let reference = sin(50.0 * .pi / 180.0)
-        let ratio = sin(elevation * .pi / 180.0) / reference
-        return min(1.0, pow(max(0.0, ratio), 1.5))
+        SunModel.qualityFactor(forElevationDegrees: elevation)
     }
 
     /// Synthesised IU for a given vitamin-D-effective dose, before yield
@@ -1156,36 +1071,16 @@ class VitaminDCalculator: ObservableObject {
     /// get wrong (the previous hardcoded 13:00 solar noon was ~69 minutes late
     /// in Byron Bay outside DST).
     func solarElevationDegrees(at date: Date) -> Double? {
-        guard let uvService = uvService,
-              let sunrise = uvService.todaySunrise,
-              let sunset = uvService.todaySunset,
-              sunset > sunrise else { return nil }
-
-        let solarNoon = Date(timeIntervalSince1970:
-            (sunrise.timeIntervalSince1970 + sunset.timeIntervalSince1970) / 2.0)
-        let hoursFromNoon = date.timeIntervalSince(solarNoon) / 3600.0
-
-        // Solar declination — Cooper's equation, accurate to ~±0.5°
-        let dayOfYear = Double(Calendar.current.ordinality(of: .day, in: .year, for: date) ?? 172)
-        let declination = 23.45 * sin(2.0 * .pi * (284.0 + dayOfYear) / 365.0)
-
-        // Signed latitude: using the absolute value would invert the seasons
-        // in the southern hemisphere.
-        let lat = uvService.signedLatitude * .pi / 180.0
-        let dec = declination * .pi / 180.0
-        let hourAngle = 15.0 * hoursFromNoon * .pi / 180.0
-
-        let sinElevation = sin(lat) * sin(dec) + cos(lat) * cos(dec) * cos(hourAngle)
-        return asin(max(-1.0, min(1.0, sinElevation))) * 180.0 / .pi
+        guard let uvService = uvService else { return nil }
+        return SunModel.solarElevationDegrees(at: date, latitude: uvService.signedLatitude,
+                                              sunrise: uvService.todaySunrise,
+                                              sunset: uvService.todaySunset)
     }
 
     /// Fallback for before sun times load. Assumes solar noon at 12:00 rather
     /// than the old 13:00, which was biased by daylight saving.
     private func legacyTimeOfDayQualityFactor(at date: Date) -> Double {
-        let calendar = Calendar.current
-        let t = Double(calendar.component(.hour, from: date))
-            + Double(calendar.component(.minute, from: date)) / 60.0
-        return max(0.1, min(1.0, exp(-abs(t - 12.0) * 0.2)))
+        SunModel.legacyTimeOfDayQuality(at: date)
     }
     
     private func updateAdaptationFactor() {
