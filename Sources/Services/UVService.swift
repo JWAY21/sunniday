@@ -279,7 +279,10 @@ class UVService: ObservableObject {
         // Open-Meteo API - completely free, no API key needed!
         // Include elevation for more accurate UV calculations
         // Get 2 days of data (today and tomorrow) to reduce bandwidth
-        let urlString = "https://api.open-meteo.com/v1/forecast?latitude=\(latitude)&longitude=\(longitude)&elevation=\(altitude)&daily=uv_index_max,uv_index_clear_sky_max,sunrise,sunset&hourly=uv_index,uv_index_clear_sky,cloud_cover&timezone=auto&forecast_days=2"
+        // A typed-in place has no measured altitude (verticalAccuracy < 0); leave
+        // it to the forecast's own terrain height rather than claiming sea level.
+        let elevationParam = location.verticalAccuracy >= 0 ? "&elevation=\(altitude)" : ""
+        let urlString = "https://api.open-meteo.com/v1/forecast?latitude=\(latitude)&longitude=\(longitude)\(elevationParam)&daily=uv_index_max,uv_index_clear_sky_max,sunrise,sunset&hourly=uv_index,uv_index_clear_sky,cloud_cover&timezone=auto&forecast_days=2"
         
         guard let url = URL(string: urlString) else {
             lastError = "Invalid URL"

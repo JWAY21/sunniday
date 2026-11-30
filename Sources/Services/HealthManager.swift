@@ -36,7 +36,10 @@ class HealthManager: ObservableObject {
 
         healthStore.requestAuthorization(toShare: typesToWrite, read: typesToRead) { [weak self] success, error in
             DispatchQueue.main.async {
-                self?.isAuthorized = success
+                // `success` only means the sheet completed, not that the user
+                // allowed anything. Treating it as permission sent every save
+                // to Health, where it failed silently after a "Don't Allow".
+                self?.refreshAuthorizationStatus()
                 self?.lastError = error?.localizedDescription
                 #if DEBUG
                 if success {
@@ -113,17 +116,78 @@ class HealthManager: ObservableObject {
     }
 
     private func checkAuthorizationStatus() {
-        let status = healthStore.authorizationStatus(for: vitaminDType)
-        isAuthorized = status == .sharingAuthorized
+        refreshAuthorizationStatus()
+    }
+
+    /// Whether sessions can be written to Apple Health right now. Write access
+    /// is the one HealthKit will reveal; read access is deliberately hidden.
+    var canWriteToHealth: Bool {
+        HKHealthStore.isHealthDataAvailable()
+            && healthStore.authorizationStatus(for: vitaminDType) == .sharingAuthorized
+    }
+
+    /// Re-read permission, which the user can change in the Health app at any
+    /// time while SUNniDAY is in the background.
+    func refreshAuthorizationStatus() {
+        isAuthorized = canWriteToHealth
+    }
+
+    // MARK: Records kept on this iPhone
+
+    private let localStore = LocalVitaminDStore.shared
+
+    /// Sessions saved on this iPhone because Health wasn't connected.
+    var localEntryCount: Int { localStore.entries.count }
+
+    /// Copy sessions saved on this iPhone into Apple Health, removing each from
+    /// the iPhone only once Health has confirmed it, so a failure part-way
+    /// through can't lose or duplicate anything.
+    func moveLocalEntriesToHealth(completion: @escaping (_ moved: Int) -> Void) {
+        guard canWriteToHealth else { completion(0); return }
+        let pending = localStore.entries
+        guard !pending.isEmpty else { completion(0); return }
+        var moved = 0
+        var remaining = pending.count
+        for entry in pending {
+            saveToHealth(iu: entry.iu, date: entry.date) { [weak self] saved in
+                if saved {
+                    self?.localStore.remove(entry.id)
+                    moved += 1
+                }
+                remaining -= 1
+                if remaining == 0 {
+                    self?.objectWillChange.send()
+                    completion(moved)
+                }
+            }
+        }
     }
     
+    /// Record a session. It goes to Apple Health if the app may write there,
+    /// and is kept on this iPhone otherwise, or if Health refuses it. Either
+    /// way it is stored, so the completion always reports success unless
+    /// there was nothing to save.
+    ///
+    /// This used to require Health: without it, the save screen closed as if
+    /// it had worked and the session was simply dropped.
     func saveVitaminD(amount: Double, date: Date = Date(), completion: ((Bool) -> Void)? = nil) {
-        guard isAuthorized else {
-            requestAuthorization()
-            completion?(false)
+        guard amount > 0 else { completion?(false); return }
+        guard canWriteToHealth else {
+            localStore.add(iu: amount, date: date)
+            objectWillChange.send()
+            completion?(true)
             return
         }
-        
+        saveToHealth(iu: amount, date: date) { [weak self] saved in
+            if !saved {
+                self?.localStore.add(iu: amount, date: date)
+                self?.objectWillChange.send()
+            }
+            completion?(true)
+        }
+    }
+
+    private func saveToHealth(iu amount: Double, date: Date, completion: @escaping (Bool) -> Void) {
         // Convert IU to micrograms (1 IU = 0.025 mcg)
         let micrograms = amount * 0.025
         let quantity = HKQuantity(unit: .gramUnit(with: .micro), doubleValue: micrograms)
@@ -139,7 +203,7 @@ class HealthManager: ObservableObject {
                 "OriginalValueInIU": amount
             ]
         )
-        
+
         healthStore.save(sample) { [weak self] success, error in
             DispatchQueue.main.async {
                 if let error = error {
@@ -147,17 +211,17 @@ class HealthManager: ObservableObject {
                     #if DEBUG
                     Self.logger.error("Save vitamin D failed: \(error.localizedDescription, privacy: .public)")
                     #endif
-                    completion?(false)
+                    completion(false)
                 } else {
                     #if DEBUG
                     Self.logger.debug("Saved vitamin D sample: \(micrograms, privacy: .public) mcg at \(date.timeIntervalSince1970, privacy: .public)")
                     #endif
-                    completion?(true)
+                    completion(true)
                 }
             }
         }
     }
-    
+
     func getTodaysVitaminD(completion: @escaping (Double?) -> Void) {
         let calendar = Calendar.current
         let startOfDay = calendar.startOfDay(for: Date())
@@ -175,13 +239,13 @@ class HealthManager: ObservableObject {
             options: .cumulativeSum
         ) { _, result, error in
             DispatchQueue.main.async {
+                let local = self.localStore.total(from: startOfDay, to: endOfDay)
                 if let sum = result?.sumQuantity() {
                     // Convert micrograms back to IU (1 mcg = 40 IU)
                     let micrograms = sum.doubleValue(for: .gramUnit(with: .micro))
-                    let iuValue = micrograms * 40.0
-                    completion(iuValue)
+                    completion(micrograms * 40.0 + local)
                 } else {
-                    completion(nil)
+                    completion(local > 0 ? local : nil)
                 }
             }
         }
@@ -212,8 +276,10 @@ class HealthManager: ObservableObject {
             sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)]
         ) { _, samples, error in
             guard let samples = samples as? [HKQuantitySample], error == nil else {
+                // No Health access (or none granted): the iPhone's own records
+                // are the whole history.
                 DispatchQueue.main.async {
-                    completion([:])
+                    completion(self.localStore.dailyTotals(from: startDate, to: endDate))
                 }
                 return
             }
@@ -228,6 +294,9 @@ class HealthManager: ObservableObject {
             }
             
             DispatchQueue.main.async {
+                for (day, iu) in self.localStore.dailyTotals(from: startDate, to: endDate) {
+                    dailyTotals[day, default: 0] += iu
+                }
                 completion(dailyTotals)
             }
         }
@@ -264,13 +333,13 @@ class HealthManager: ObservableObject {
             options: .cumulativeSum
         ) { _, result, error in
             DispatchQueue.main.async {
+                let local = self.localStore.total(from: startDate, to: endDate)
                 if let sum = result?.sumQuantity() {
                     // Convert micrograms back to IU (1 mcg = 40 IU)
                     let micrograms = sum.doubleValue(for: .gramUnit(with: .micro))
-                    let iuValue = micrograms * 40.0
-                    completion(iuValue, error)
+                    completion(micrograms * 40.0 + local, error)
                 } else {
-                    completion(0.0, error)
+                    completion(local, error)
                 }
             }
         }

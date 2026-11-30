@@ -19,6 +19,26 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
         }
     }
     
+    /// A place typed in by the user instead of GPS, for anyone who'd rather
+    /// not share their location. While one is set it is the app's location and
+    /// GPS is left off.
+    struct ManualPlace: Codable, Equatable {
+        let name: String
+        let latitude: Double
+        let longitude: Double
+    }
+
+    @Published private(set) var manualPlace: ManualPlace?
+    private static let manualPlaceKey = "manualPlace"
+
+    /// One match for a typed search.
+    struct PlaceMatch: Identifiable {
+        let id = UUID()
+        let name: String
+        let detail: String
+        let coordinate: CLLocationCoordinate2D
+    }
+
     private let manager = CLLocationManager()
     private let geocoder = CLGeocoder()
     private let sharedDefaults = UserDefaults(suiteName: "group.jway21.sunniday.widget")
@@ -36,6 +56,15 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
         manager.pausesLocationUpdatesAutomatically = true
         manager.activityType = .fitness
         
+        // A typed-in place takes precedence over anything GPS last saw.
+        if let data = UserDefaults.standard.data(forKey: Self.manualPlaceKey),
+           let place = try? JSONDecoder().decode(ManualPlace.self, from: data) {
+            manualPlace = place
+            location = Self.location(for: place)
+            locationName = place.name
+            return
+        }
+
         // Try to restore last known location from UserDefaults
         if let savedLat = UserDefaults.standard.object(forKey: "lastKnownLatitude") as? Double,
            let savedLon = UserDefaults.standard.object(forKey: "lastKnownLongitude") as? Double,
@@ -58,6 +87,8 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     func requestPermission() {
         // Check authorization status first to avoid blocking UI
         authorizationStatus = manager.authorizationStatus
+        // The user chose to type a place rather than share their location.
+        guard manualPlace == nil else { return }
         
         switch authorizationStatus {
         case .notDetermined:
@@ -97,7 +128,7 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
     
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let newLocation = locations.last else { return }
+        guard let newLocation = locations.last, manualPlace == nil else { return }
         location = newLocation
         
         // Save location for offline use
@@ -156,7 +187,7 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
             locationServicesEnabled = true // Services are enabled, just denied for this app
             stopUpdatingLocation()
             // Only show alert if we haven't shown it before in this session
-            if !UserDefaults.standard.bool(forKey: "hasShownLocationDeniedAlert") {
+            if manualPlace == nil, !UserDefaults.standard.bool(forKey: "hasShownLocationDeniedAlert") {
                 showLocationDeniedAlert = true
                 UserDefaults.standard.set(true, forKey: "hasShownLocationDeniedAlert")
             }
@@ -164,7 +195,7 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
             locationServicesEnabled = false // Restricted usually means services are disabled
             stopUpdatingLocation()
             // Only show alert if we haven't shown it before in this session
-            if !UserDefaults.standard.bool(forKey: "hasShownLocationDeniedAlert") {
+            if manualPlace == nil, !UserDefaults.standard.bool(forKey: "hasShownLocationDeniedAlert") {
                 showLocationDeniedAlert = true
                 UserDefaults.standard.set(true, forKey: "hasShownLocationDeniedAlert")
             }
@@ -177,6 +208,59 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
         }
     }
     
+    // MARK: - Typed-in location
+
+    /// Look up a suburb, town or postcode. Apple's geocoder, so no key and
+    /// nothing sent anywhere but Apple. Including the country helps: "Byron
+    /// Bay, Australia" or "2481 Australia".
+    func searchPlaces(_ query: String) async -> [PlaceMatch] {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return [] }
+        let placemarks = (try? await CLGeocoder().geocodeAddressString(text)) ?? []
+        return placemarks.compactMap { mark in
+            guard let coordinate = mark.location?.coordinate else { return nil }
+            let name = mark.locality ?? mark.subLocality ?? mark.name ?? text
+            let detail = [mark.postalCode, mark.administrativeArea, mark.country]
+                .compactMap { $0 }.joined(separator: ", ")
+            return PlaceMatch(name: name, detail: detail, coordinate: coordinate)
+        }
+    }
+
+    /// Use a typed-in place as the app's location from now on.
+    func useManualPlace(_ match: PlaceMatch) {
+        let place = ManualPlace(name: match.name,
+                                latitude: match.coordinate.latitude,
+                                longitude: match.coordinate.longitude)
+        if let data = try? JSONEncoder().encode(place) {
+            UserDefaults.standard.set(data, forKey: Self.manualPlaceKey)
+        }
+        stopUpdatingLocation()
+        manualPlace = place
+        showLocationDeniedAlert = false
+        locationName = place.name
+        UserDefaults.standard.set(place.name, forKey: "lastKnownLocationName")
+        // Other parts of the app look these up for UV after the fact.
+        UserDefaults.standard.set(place.latitude, forKey: "lastKnownLatitude")
+        UserDefaults.standard.set(place.longitude, forKey: "lastKnownLongitude")
+        UserDefaults.standard.removeObject(forKey: "lastKnownAltitude")
+        location = Self.location(for: place)
+    }
+
+    /// Go back to GPS, asking for permission if it hasn't been answered.
+    func useCurrentLocation() {
+        UserDefaults.standard.removeObject(forKey: Self.manualPlaceKey)
+        manualPlace = nil
+        requestPermission()
+    }
+
+    /// A typed-in place has no altitude, so it's marked invalid
+    /// (verticalAccuracy < 0) and the UV lookup lets the forecast use its own
+    /// terrain height instead of being told sea level.
+    private static func location(for place: ManualPlace) -> CLLocation {
+        CLLocation(coordinate: CLLocationCoordinate2D(latitude: place.latitude, longitude: place.longitude),
+                   altitude: 0, horizontalAccuracy: 1000, verticalAccuracy: -1, timestamp: Date())
+    }
+
     func openSettings() {
         if let url = URL(string: UIApplication.openSettingsURLString) {
             UIApplication.shared.open(url)
@@ -192,7 +276,7 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
         if !locationServicesEnabled {
             return "Location Services are disabled. Please enable Location Services in Settings > Privacy & Security > Location Services."
         } else {
-            return "SUNniDAY needs your location to determine UV levels and calculate vitamin D production. Please enable location access in Settings."
+            return "SUNniDAY needs to know roughly where you are to get the UV. Type in your suburb or postcode, or allow location access in Settings."
         }
     }
     

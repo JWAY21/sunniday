@@ -28,6 +28,7 @@ struct ContentView: View {
     @State private var showSunscreenPicker = false
     @State private var showSkinTypePicker = false
     @State private var showSettingsSheet = false
+    @State private var showLocationSearch = false
     @State private var todaysTotal: Double = 0
     @State private var currentGradientColors: [Color] = []
     /// Stops the Health/notification prompt chain running twice when the
@@ -65,16 +66,27 @@ struct ContentView: View {
                             .font(.system(size: 24, weight: .semibold))
                             .foregroundColor(.white)
                         
-                        if locationManager.authorizationStatus == .denied || locationManager.authorizationStatus == .restricted {
-                            Text("Location access is required to get UV data")
+                        if locationIsUnavailable {
+                            Text("SUNniDAY needs a location to get the UV. Type in your suburb or postcode, or allow location access.")
                                 .font(.system(size: 16))
                                 .foregroundColor(.white.opacity(0.8))
                                 .multilineTextAlignment(.center)
-                            
+                                .padding(.horizontal, 30)
+
+                            Button(action: { showLocationSearch = true }) {
+                                Text("Enter Location")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 30)
+                                    .padding(.vertical, 12)
+                                    .background(Color.white.opacity(0.28))
+                                    .cornerRadius(25)
+                            }
+
                             Button(action: {
                                 locationManager.openSettings()
                             }) {
-                                Text("Open Settings")
+                                Text("Allow Location")
                                     .font(.system(size: 16, weight: .medium))
                                     .foregroundColor(.white)
                                     .padding(.horizontal, 30)
@@ -177,6 +189,8 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             // Check for updated skin type and adaptation when app returns to foreground
             vitaminDCalculator.setHealthManager(healthManager)
+            // Health access may have been switched on or off in the Health app.
+            healthManager.refreshAuthorizationStatus()
             // NetworkMonitor will automatically detect when network is restored
         }
         .onChange(of: scenePhase) { _, newPhase in
@@ -257,13 +271,18 @@ struct ContentView: View {
             guard newStatus != .notDetermined else { return }
             requestRemainingPermissions()
         }
-        .alert("Location Access Required", isPresented: $locationManager.showLocationDeniedAlert) {
-            Button("Cancel", role: .cancel) { }
-            Button("Open Settings") {
+        .alert("Where Are You?", isPresented: $locationManager.showLocationDeniedAlert) {
+            Button("Enter Location") { showLocationSearch = true }
+            Button("Allow in Settings") {
                 locationManager.openSettings()
             }
+            Button("Not Now", role: .cancel) { }
         } message: {
             Text(locationManager.locationDeniedMessage)
+        }
+        .sheet(isPresented: $showLocationSearch) {
+            LocationSearchView()
+                .environmentObject(locationManager)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             // Reset the alert flag when app becomes active (user may have changed settings)
@@ -367,25 +386,39 @@ struct ContentView: View {
     
     private var uvSection: some View {
         VStack(spacing: 8) {
-            if locationManager.authorizationStatus == .denied || locationManager.authorizationStatus == .restricted {
+            if locationIsUnavailable {
                 VStack(spacing: 10) {
                     Image(systemName: "location.slash")
                         .font(.system(size: 40))
                         .foregroundColor(.white.opacity(0.7))
-                    Text("LOCATION ACCESS REQUIRED")
+                    Text("WHERE ARE YOU?")
                         .font(.system(size: 12, weight: .bold, design: .rounded))
                         .foregroundColor(.white.opacity(0.7))
                         .tracking(1.5)
-                    Button(action: {
-                        locationManager.openSettings()
-                    }) {
-                        Text("Enable Location")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 8)
-                            .background(Color.white.opacity(0.2))
-                            .cornerRadius(20)
+                    Text("SUNniDAY needs a location to get the UV")
+                        .font(.system(size: 13))
+                        .foregroundColor(.white.opacity(0.7))
+                    HStack(spacing: 10) {
+                        Button(action: { showLocationSearch = true }) {
+                            Text("Enter Location")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 8)
+                                .background(Color.white.opacity(0.28))
+                                .cornerRadius(20)
+                        }
+                        Button(action: {
+                            locationManager.openSettings()
+                        }) {
+                            Text("Allow Location")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 8)
+                                .background(Color.white.opacity(0.15))
+                                .cornerRadius(20)
+                        }
                     }
                 }
             } else {
@@ -734,6 +767,7 @@ struct ContentView: View {
             SettingsView()
                 .environmentObject(vitaminDCalculator)
                 .environmentObject(healthManager)
+                .environmentObject(locationManager)
         }
         .sheet(isPresented: $showManualExposureSheet) {
             ManualExposureSheet()
@@ -778,6 +812,12 @@ struct ContentView: View {
         }
     }
     
+    /// No GPS and no typed-in place, so nothing to get UV for.
+    private var locationIsUnavailable: Bool {
+        (locationManager.authorizationStatus == .denied || locationManager.authorizationStatus == .restricted)
+            && locationManager.manualPlace == nil
+    }
+
     private var unitLabel: String { usesMCG ? "mcg" : "IU" }
 
     private func convertUnit(_ iu: Double) -> Double {

@@ -9,6 +9,11 @@ struct SettingsView: View {
     @Environment(\.dismiss) var dismiss
     @EnvironmentObject var vitaminDCalculator: VitaminDCalculator
     @EnvironmentObject var healthManager: HealthManager
+    @EnvironmentObject var locationManager: LocationManager
+
+    @State private var showLocationSearch = false
+    @State private var isMoving = false
+    @State private var moveResult: String?
 
     @State private var showBirthYearPicker = false
     @State private var isImporting = false
@@ -73,6 +78,9 @@ struct SettingsView: View {
                 } footer: {
                     footerText
                 }
+
+                locationSection
+                dataSection
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
@@ -81,8 +89,97 @@ struct SettingsView: View {
             .sheet(isPresented: $showBirthYearPicker) {
                 BirthYearPicker(selection: $vitaminDCalculator.birthYear)
             }
+            .sheet(isPresented: $showLocationSearch) {
+                LocationSearchView()
+                    .environmentObject(locationManager)
+            }
+            .onAppear { healthManager.refreshAuthorizationStatus() }
         }
         .presentationBackground(Color(UIColor.systemBackground).opacity(0.99))
+    }
+
+    // MARK: Location
+
+    private var locationSection: some View {
+        Section {
+            Button(action: { showLocationSearch = true }) {
+                HStack {
+                    Text("Location").foregroundColor(.primary)
+                    Spacer()
+                    Text(locationManager.manualPlace?.name ?? "Current location")
+                        .foregroundColor(.secondary)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(.secondary.opacity(0.6))
+                }
+            }
+        } header: {
+            Text("Location")
+        } footer: {
+            if locationManager.manualPlace != nil {
+                Text("Using a place you entered. UV is looked up for there, wherever you actually are, so change it when you travel.")
+            } else {
+                Text("Using your iPhone's location. Tap to enter a suburb or postcode instead.")
+            }
+        }
+    }
+
+    // MARK: Where sessions are saved
+
+    private var dataSection: some View {
+        Section {
+            HStack {
+                Image(systemName: healthManager.isAuthorized ? "heart.fill" : "iphone")
+                    .foregroundColor(healthManager.isAuthorized ? .pink : .secondary)
+                Text("Sessions saved to")
+                Spacer()
+                Text(healthManager.isAuthorized ? "Apple Health" : "This iPhone")
+                    .foregroundColor(.secondary)
+            }
+
+            if healthManager.isAuthorized && healthManager.localEntryCount > 0 {
+                Button(action: moveToHealth) {
+                    HStack {
+                        Image(systemName: "arrow.up.heart.fill").foregroundColor(.pink)
+                        Text("Copy \(healthManager.localEntryCount) earlier \(healthManager.localEntryCount == 1 ? "session" : "sessions") to Apple Health")
+                        Spacer()
+                        if isMoving { ProgressView() }
+                    }
+                }
+                .disabled(isMoving)
+            }
+
+            if !healthManager.isAuthorized {
+                Button(action: openHealthApp) {
+                    HStack {
+                        Image(systemName: "arrow.up.forward.app.fill").foregroundColor(.pink)
+                        Text("Open Apple Health")
+                    }
+                }
+            }
+        } header: {
+            Text("Your data")
+        } footer: {
+            if let moveResult {
+                Text(moveResult)
+            } else if healthManager.isAuthorized {
+                Text("Each session is saved to Apple Health, where other apps and your doctor can see it.")
+            } else {
+                Text("Apple Health isn't connected, so sessions are kept in SUNniDAY on this iPhone. They still count in Today and History. To use Health instead, turn on SUNniDAY in the Health app under Profile, Apps, SUNniDAY; earlier sessions can then be copied across.")
+            }
+        }
+    }
+
+    private func moveToHealth() {
+        isMoving = true
+        moveResult = nil
+        healthManager.moveLocalEntriesToHealth { moved in
+            isMoving = false
+            let left = healthManager.localEntryCount
+            moveResult = left == 0
+                ? "Copied \(moved) \(moved == 1 ? "session" : "sessions") to Apple Health."
+                : "Copied \(moved). \(left) couldn't be copied and are still on this iPhone, so nothing was lost; try again later."
+        }
     }
 
     @ViewBuilder
