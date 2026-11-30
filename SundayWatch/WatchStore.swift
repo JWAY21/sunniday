@@ -183,7 +183,13 @@ final class WatchStore: NSObject, ObservableObject {
     /// IU made by the running session so far.
     func sessionIU(at now: Date = Date()) -> Double {
         guard let start = sessionStart else { return 0 }
-        let added = dose(from: start, to: now)
+        return sessionIU(from: start, to: now)
+    }
+
+    /// IU for the running session over a corrected window, for when it was
+    /// begun or ended late. Starts from the same point on the day's curve.
+    func sessionIU(from start: Date, to end: Date) -> Double {
+        let added = dose(from: start, to: end)
         return SunModel.incrementIU(from: sessionBaseDose, to: sessionBaseDose + added, modifiers: modifiers)
     }
 

@@ -118,33 +118,92 @@ struct ReviewView: View {
     @Environment(\.dismiss) private var dismiss
     let review: WatchStore.SessionReview
 
+    /// Editable, for when End (or Begin) was tapped late. The amount is
+    /// recalculated over whatever window these describe.
+    @State private var start: Date
+    @State private var end: Date
+
+    init(review: WatchStore.SessionReview) {
+        self.review = review
+        _start = State(initialValue: review.start)
+        _end = State(initialValue: review.end)
+    }
+
+    private var iu: Double { store.sessionIU(from: start, to: end) }
+
     var body: some View {
         ScrollView {
             VStack(spacing: 8) {
                 Image(systemName: "sun.max.fill")
                     .font(.title2)
                     .foregroundStyle(SunColors.gold)
-                Text(store.format(iu: review.iu))
+                Text(store.format(iu: iu))
                     .font(.system(size: 30, weight: .bold, design: .rounded))
-                Text(MainView.duration(review.end.timeIntervalSince(review.start) / 60))
+                    .contentTransition(.numericText())
+                Text(MainView.duration(end.timeIntervalSince(start) / 60))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
 
-                if review.iu <= 0 {
+                // Rows rather than inline wheels: on the watch, inline wheels
+                // turn the gesture for scrolling this screen into a time
+                // change. Start can't pass a minute before the end, and the
+                // end can't pass the moment End was tapped.
+                TimeRow(title: "Started", time: $start,
+                        range: end.addingTimeInterval(-12 * 3600)...end.addingTimeInterval(-60))
+                TimeRow(title: "Ended", time: $end,
+                        range: start.addingTimeInterval(60)...review.end)
+
+                if iu <= 0 {
                     Text("The sun was too low to make any vitamin D.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
 
-                Button("Save") { store.save(review) }
-                    .tint(SunColors.gold)
-                    .disabled(review.iu <= 0)
+                Button("Save") {
+                    store.save(WatchStore.SessionReview(start: start, end: end, iu: iu))
+                }
+                .tint(SunColors.gold)
+                .disabled(iu <= 0)
                 Button("Keep Going") { dismiss() }
                 Button("End and Don't Save", role: .destructive) { store.discard() }
             }
         }
         .navigationTitle("Session")
+    }
+}
+
+/// A time shown as a row; tapping it opens a picker turned with the crown.
+private struct TimeRow: View {
+    let title: String
+    @Binding var time: Date
+    let range: ClosedRange<Date>
+    @State private var editing = false
+
+    var body: some View {
+        Button { editing = true } label: {
+            HStack {
+                Text(title).foregroundStyle(.secondary)
+                Spacer()
+                Text(time, style: .time)
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .sheet(isPresented: $editing) {
+            VStack {
+                Text(title).font(.headline)
+                picker
+                Button("Done") { editing = false }
+                    .tint(SunColors.gold)
+            }
+        }
+    }
+
+    private var picker: some View {
+        DatePicker(title, selection: $time, in: range, displayedComponents: .hourAndMinute)
+            .labelsHidden()
     }
 }
 
