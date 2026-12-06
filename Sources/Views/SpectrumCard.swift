@@ -1,0 +1,501 @@
+import SwiftUI
+import UIKit
+
+/// The light reaching you right now, from UVB to the infrared tail, shown
+/// while a session runs. Tap a band, the vitamin D tag or the W/m² label to
+/// read about it.
+struct SpectrumCard: View {
+    let elevation: Double?
+    let cloudPercent: Double
+    let uvIndex: Double
+
+    @State private var selection: SpectrumSelection?
+    @State private var motion = SpectrumMotion()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        // Rounded so a session's once-a-second redraws don't recompute the
+        // spectrum for a hundredth of a degree.
+        let snap = SolarSpectrum.snapshot(elevation: elevation.map { ($0 * 10).rounded() / 10 },
+                                          cloudPercent: cloudPercent.rounded(),
+                                          uvIndex: (uvIndex * 10).rounded() / 10)
+        VStack(spacing: 6) {
+            Text("LIGHT REACHING YOU")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundColor(.white.opacity(0.6))
+                .tracking(1.2)
+            Text(snap.sunUp ? "About \(Int((snap.total / 10).rounded()) * 10) W/m² of sunlight" : "The sun is down")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(.white.opacity(0.85))
+
+            TimelineView(.animation) { timeline in
+                Canvas { context, size in
+                    motion.advance(toward: snap, now: timeline.date, reduceMotion: reduceMotion)
+                    SpectrumRenderer(motion: motion, selection: selection, sunUp: snap.sunUp,
+                                     time: timeline.date.timeIntervalSinceReferenceDate,
+                                     reduceMotion: reduceMotion)
+                        .draw(in: &context, size: size)
+                }
+            }
+            .frame(height: 250)
+            .contentShape(Rectangle())
+            .onTapGesture { location in
+                let hit = SpectrumLayout(size: motion.lastSize).hit(location)
+                guard let hit else { return }
+                UISelectionFeedbackGenerator().selectionChanged()
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    selection = selection == hit ? nil : hit
+                }
+            }
+            .accessibilityElement()
+            .accessibilityLabel("Light reaching you")
+            .accessibilityValue(accessibilitySummary(snap))
+            .accessibilityActions {
+                ForEach(SolarSpectrum.Band.allCases) { band in
+                    Button("About \(band.title)") { selection = .band(band) }
+                }
+                Button("About the vitamin D window") { selection = .vitaminD }
+            }
+
+            infoPanel(snap)
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 16)
+        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity)
+        .background(Color.black.opacity(0.2))
+        .cornerRadius(20)
+    }
+
+    // MARK: Info panel
+
+    @ViewBuilder
+    private func infoPanel(_ snap: SolarSpectrum.Snapshot) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let selection {
+                Text(selection.title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(.white)
+                Text(selection.subtitle)
+                    .font(.system(size: 12))
+                    .foregroundColor(.white.opacity(0.75))
+                Text(selection.about)
+                    .font(.system(size: 13))
+                    .foregroundColor(.white.opacity(0.95))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 2)
+                Text(nowLine(selection, snap))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(.white)
+                    .padding(.top, 2)
+            } else {
+                Text("Tap a band, the vitamin D tag or W/m² to learn more")
+                    .font(.system(size: 12))
+                    .foregroundColor(.white.opacity(0.75))
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 10)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background(Color.white.opacity(0.14))
+        .cornerRadius(12)
+    }
+
+    private func nowLine(_ selection: SpectrumSelection, _ snap: SolarSpectrum.Snapshot) -> String {
+        guard snap.sunUp else { return "Right now: the sun is down." }
+        switch selection {
+        case .band(let band):
+            let w = snap.bandWatts[band.rawValue]
+            return "Right now: about \(Self.watts(w)) W/m², \(Self.percent(w / snap.total * 100)) of the sunlight reaching you."
+        case .vitaminD:
+            return "Right now: about \(Self.watts(snap.vitaminDWatts)) W/m²."
+        case .axis:
+            return "Right now: about \(Int((snap.total / 10).rounded()) * 10) W/m² in total."
+        }
+    }
+
+    private func accessibilitySummary(_ snap: SolarSpectrum.Snapshot) -> String {
+        guard snap.sunUp else { return "The sun is down" }
+        return SolarSpectrum.Band.allCases.map {
+            "\($0.title) \(Self.percent(snap.bandWatts[$0.rawValue] / snap.total * 100))"
+        }.joined(separator: ", ")
+    }
+
+    static func watts(_ w: Double) -> String {
+        if w < 1 { return String(format: "%.2f", w) }
+        if w < 10 { return String(format: "%.1f", w) }
+        return Int(w.rounded()).formatted()
+    }
+
+    static func percent(_ p: Double) -> String {
+        if p < 1 { return String(format: "%.2f%%", p) }
+        if p < 10 { return String(format: "%.1f%%", p) }
+        return "\(Int(p.rounded()))%"
+    }
+}
+
+// MARK: - Selection
+
+enum SpectrumSelection: Equatable {
+    case band(SolarSpectrum.Band)
+    case vitaminD
+    case axis
+
+    var title: String {
+        switch self {
+        case .band(let band): return band.title
+        case .vitaminD: return "The vitamin D window"
+        case .axis: return "Watts per square metre"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .band(let band): return band.rangeText
+        case .vitaminD: return "About 295–315 nm"
+        case .axis: return "How much sunlight energy arrives"
+        }
+    }
+
+    var about: String {
+        switch self {
+        case .band(let band): return band.about
+        case .vitaminD:
+            return "Where your skin turns 7-dehydrocholesterol into vitamin D, most strongly around 295–300 nm. It's a tiny sliver of the sun's energy, but it's the part SUNniDAY counts."
+        case .axis:
+            return "The scale rescales to the light arriving now. Heights are squashed so faint UV still shows, which is why the two lines aren't evenly spaced. If the curve sat flat on a line, the sun would be delivering that many W/m² in total."
+        }
+    }
+}
+
+// MARK: - Motion
+
+/// Frame-to-frame state: the eased curve and the UVB sparkles. A plain class
+/// so the Canvas can update it while drawing without invalidating the view.
+final class SpectrumMotion {
+    struct Sparkle {
+        var x: CGFloat, y: CGFloat, speed: CGFloat, size: CGFloat
+        var age: Double, life: Double
+    }
+
+    var curve: [Double] = []
+    var scale: Double = 1
+    var uvbShare: Double = 0
+    var sparkles: [Sparkle] = []
+    var lastSize: CGSize = .zero
+    var frameSeconds: Double = 0
+    private var lastDate: Date?
+
+    func advance(toward snap: SolarSpectrum.Snapshot, now: Date, reduceMotion: Bool) {
+        let dt = lastDate.map { min(0.1, max(0, now.timeIntervalSince($0))) } ?? 0
+        lastDate = now
+        frameSeconds = dt
+        let share = snap.total > 0 ? snap.bandWatts[0] / snap.total * 100 : 0
+        if curve.count != snap.curve.count || reduceMotion {
+            curve = snap.curve
+            if snap.sunUp { scale = snap.peak }
+            uvbShare = share
+            return
+        }
+        // About 7% a frame at 60 fps, whatever the actual frame rate.
+        let k = 1 - exp(-dt * 4.2)
+        for i in curve.indices { curve[i] += (snap.curve[i] - curve[i]) * k }
+        if snap.sunUp, snap.peak > 0 { scale += (snap.peak - scale) * k }
+        uvbShare += (share - uvbShare) * k
+    }
+}
+
+// MARK: - Layout
+
+/// Where everything sits, shared by drawing and tap handling.
+struct SpectrumLayout {
+    let size: CGSize
+    let left: CGFloat = 36
+    let right: CGFloat = 16
+    let top: CGFloat = 30
+    let bottomSpace: CGFloat = 46
+
+    static let labelFont = UIFont.systemFont(ofSize: 11)
+    static let pillFont = UIFont.systemFont(ofSize: 11, weight: .semibold)
+
+    var plotWidth: CGFloat { max(1, size.width - left - right) }
+    var base: CGFloat { size.height - bottomSpace }
+    var plotRight: CGFloat { size.width - right }
+
+    func x(_ position: Double) -> CGFloat { left + CGFloat(position) * plotWidth }
+
+    static func width(_ s: String, _ font: UIFont) -> CGFloat {
+        ceil((s as NSString).size(withAttributes: [.font: font]).width)
+    }
+
+    func bandRect(_ band: SolarSpectrum.Band) -> CGRect {
+        let x0 = x(SolarSpectrum.positions[band.rawValue]), x1 = x(SolarSpectrum.positions[band.rawValue + 1])
+        return CGRect(x: x0, y: top, width: x1 - x0, height: base - top)
+    }
+
+    var vitaminDTag: CGRect {
+        let w = Self.width("vitamin D", Self.labelFont) + 12
+        return CGRect(x: x(SolarSpectrum.Axis.position(of: 295)) + 1, y: top - 26, width: w, height: 17)
+    }
+
+    var axisLabel: CGRect {
+        let w = Self.width("W/m²", Self.labelFont)
+        return CGRect(x: left - 5 - w, y: top - 23, width: w, height: 14)
+    }
+
+    /// Band names, each centred under its band. Names are never dropped: if
+    /// two would touch, they nudge apart just enough.
+    var nameFrames: [CGRect] {
+        let pad: CGFloat = 3
+        var items: [(x0: CGFloat, w: CGFloat)] = SolarSpectrum.Band.allCases.map { band in
+            let pill = band == .uvb
+            let w = Self.width(band.label, pill ? Self.pillFont : Self.labelFont) + (pill ? 10 : 0)
+            let centre = x((SolarSpectrum.positions[band.rawValue] + SolarSpectrum.positions[band.rawValue + 1]) / 2)
+            return (centre - w / 2, w)
+        }
+        for _ in 0..<30 {
+            var moved = false
+            for i in 0..<(items.count - 1) {
+                let overlap = items[i].x0 + items[i].w + pad - items[i + 1].x0
+                if overlap > 0 { items[i].x0 -= overlap / 2; items[i + 1].x0 += overlap / 2; moved = true }
+            }
+            if items[0].x0 < 2 { items[0].x0 = 2; moved = true }
+            let last = items.count - 1
+            if items[last].x0 + items[last].w > size.width - 2 { items[last].x0 = size.width - 2 - items[last].w; moved = true }
+            if !moved { break }
+        }
+        return items.map { CGRect(x: $0.x0, y: base + 22, width: $0.w, height: 18) }
+    }
+
+    /// Wavelength marks centred under their ticks. When space is tight the
+    /// least useful give way, 315 first; 400, 700 and 1,400 always show.
+    var tickLabels: [(text: String, frame: CGRect)] {
+        let priority = [3, 4, 2, 5, 0, 1]
+        var used: [ClosedRange<CGFloat>] = []
+        var out: [(String, CGRect)] = []
+        for i in priority {
+            let text = Int(SolarSpectrum.edges[i]).formatted()
+            let w = Self.width(text, Self.labelFont)
+            let x0 = x(SolarSpectrum.positions[i]) - w / 2
+            let span = (x0 - 4)...(x0 + w + 4)
+            if used.contains(where: { $0.overlaps(span) }) { continue }
+            used.append(x0...(x0 + w))
+            out.append((text, CGRect(x: x0, y: base + 7, width: w, height: 13)))
+        }
+        return out
+    }
+
+    func hit(_ p: CGPoint) -> SpectrumSelection? {
+        let slop: CGFloat = 6
+        if vitaminDTag.insetBy(dx: -slop, dy: -slop).contains(p) { return .vitaminD }
+        if axisLabel.insetBy(dx: -slop, dy: -slop).contains(p) { return .axis }
+        for (i, frame) in nameFrames.enumerated() where frame.insetBy(dx: -slop, dy: -slop).contains(p) {
+            return .band(SolarSpectrum.Band(rawValue: i)!)
+        }
+        for band in SolarSpectrum.Band.allCases where bandRect(band).contains(p) { return .band(band) }
+        return nil
+    }
+}
+
+// MARK: - Drawing
+
+private struct SpectrumRenderer {
+    let motion: SpectrumMotion
+    let selection: SpectrumSelection?
+    let sunUp: Bool
+    let time: Double
+    let reduceMotion: Bool
+
+    private static let uvbColor = Color(red: 240 / 255, green: 100 / 255, blue: 1)
+    private static let selectedText = Color(red: 155 / 255, green: 47 / 255, blue: 181 / 255)
+
+    private static let fill: Gradient = {
+        Gradient(stops: (0...80).map { i in
+            let x = Double(i) / 80
+            return .init(color: color(SolarSpectrum.Axis.wavelength(at: x)).opacity(0.75), location: x)
+        })
+    }()
+
+    func draw(in context: inout GraphicsContext, size: CGSize) {
+        motion.lastSize = size
+        let layout = SpectrumLayout(size: size)
+        let base = layout.base, top = layout.top, height = base - top
+        let scale = max(motion.scale, 1e-6)
+        func y(_ v: Double) -> CGFloat { base - height * CGFloat((max(0, v) / scale).squareRoot()) }
+
+        // Selected band
+        if case .band(let band) = selection {
+            let r = layout.bandRect(band)
+            context.fill(Path(CGRect(x: r.minX, y: top - 4, width: r.width, height: base - top + 4)),
+                         with: .color(.white.opacity(0.1)))
+        }
+
+        // Scale lines
+        let white = Color.white
+        if sunUp {
+            for v in [Self.nice(scale * 0.85), Self.nice(scale * 0.2)] {
+                let ly = y(v)
+                var line = Path(); line.move(to: CGPoint(x: layout.left, y: ly)); line.addLine(to: CGPoint(x: layout.plotRight, y: ly))
+                context.stroke(line, with: .color(white.opacity(0.3)), style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
+                context.draw(Text(Int(v).formatted()).font(.system(size: 11)).foregroundColor(white.opacity(0.78)),
+                             at: CGPoint(x: layout.left - 5, y: ly), anchor: .trailing)
+            }
+        }
+        let axisOn = selection == .axis
+        context.draw(Text("W/m²").font(.system(size: 11)).foregroundColor(axisOn ? white : white.opacity(0.78)),
+                     at: CGPoint(x: layout.axisLabel.maxX, y: layout.axisLabel.midY), anchor: .trailing)
+        if axisOn {
+            context.fill(Path(CGRect(x: layout.axisLabel.minX, y: layout.axisLabel.maxY + 1, width: layout.axisLabel.width, height: 1)),
+                         with: .color(white))
+        }
+
+        // The curve
+        let curve = motion.curve
+        let n = curve.count
+        guard n > 1 else { return }
+        func px(_ i: Int) -> CGFloat { layout.left + (CGFloat(i) + 0.5) / CGFloat(n) * layout.plotWidth }
+        func py(_ i: Int) -> CGFloat {
+            let v = curve[i]
+            guard !reduceMotion else { return y(v) }
+            let ripple = sin(time * 1.3 + Double(i) * 0.07) + 0.6 * sin(time * 0.55 + Double(i) * 0.17)
+            return y(v) - height * 0.035 * CGFloat((max(0, v) / scale).squareRoot() * ripple)
+        }
+        var area = Path(); area.move(to: CGPoint(x: layout.left, y: base))
+        var edge = Path()
+        for i in 0..<n {
+            let p = CGPoint(x: px(i), y: py(i))
+            area.addLine(to: p)
+            if i == 0 { edge.move(to: p) } else { edge.addLine(to: p) }
+        }
+        area.addLine(to: CGPoint(x: layout.plotRight, y: base)); area.closeSubpath()
+        context.fill(area, with: .linearGradient(Self.fill, startPoint: CGPoint(x: layout.left, y: 0),
+                                                 endPoint: CGPoint(x: layout.plotRight, y: 0)))
+        context.stroke(edge, with: .color(white.opacity(0.35)), lineWidth: 1)
+
+        // UVB, the special one
+        let uvbEnd = Int((SolarSpectrum.positions[1] * Double(n)).rounded())
+        var uvb = Path(); uvb.move(to: CGPoint(x: layout.left, y: base))
+        var uvbEdge = Path()
+        for i in 0...min(uvbEnd, n - 1) {
+            let p = CGPoint(x: px(i), y: py(i))
+            uvb.addLine(to: p)
+            if i == 0 { uvbEdge.move(to: p) } else { uvbEdge.addLine(to: p) }
+        }
+        uvb.addLine(to: CGPoint(x: px(min(uvbEnd, n - 1)), y: base)); uvb.closeSubpath()
+        let pulse = reduceMotion ? 0.85 : 0.78 + 0.18 * sin(time * 2.2)
+        context.fill(uvb, with: .color(Self.uvbColor.opacity(pulse)))
+        context.stroke(uvbEdge, with: .color(white), lineWidth: 1.6)
+
+        // Band dividers and axes
+        for i in 1..<(SolarSpectrum.edges.count - 1) {
+            let x = layout.x(SolarSpectrum.positions[i])
+            var d = Path(); d.move(to: CGPoint(x: x, y: top)); d.addLine(to: CGPoint(x: x, y: base))
+            context.stroke(d, with: .color(white.opacity(0.2)), lineWidth: 1)
+        }
+        var axes = Path()
+        axes.move(to: CGPoint(x: layout.left, y: top - 4))
+        axes.addLine(to: CGPoint(x: layout.left, y: base))
+        axes.addLine(to: CGPoint(x: layout.plotRight, y: base))
+        context.stroke(axes, with: .color(white.opacity(0.5)), lineWidth: 1)
+
+        // Sparkles rise from the UVB while there's UVB to speak of.
+        if !reduceMotion {
+            let dt = motion.frameSeconds
+            let rate = (max(0, motion.uvbShare) / 0.25).squareRoot() * 0.35 * dt * 60
+            if sunUp, Double.random(in: 0..<1) < rate, uvbEnd > 4 {
+                let i = Int.random(in: 2..<max(3, Int(Double(uvbEnd) * 0.9)))
+                if curve[i] / scale > 0.0005 {
+                    motion.sparkles.append(.init(x: px(i), y: py(i) - 2, speed: .random(in: 0.35...0.75),
+                                                 size: .random(in: 1.2...2.6), age: 0, life: .random(in: 1.4...2.4)))
+                }
+            }
+            motion.sparkles = motion.sparkles.compactMap { s in
+                var s = s
+                s.age += dt; s.y -= s.speed * CGFloat(dt * 60)
+                return s.age < s.life ? s : nil
+            }
+            for s in motion.sparkles {
+                let a = sin(.pi * s.age / s.life)
+                let r = s.size * CGFloat(0.7 + 0.5 * sin(time * 9 + Double(s.x)))
+                var star = Path()
+                star.move(to: CGPoint(x: s.x - r * 2, y: s.y)); star.addLine(to: CGPoint(x: s.x + r * 2, y: s.y))
+                star.move(to: CGPoint(x: s.x, y: s.y - r * 2)); star.addLine(to: CGPoint(x: s.x, y: s.y + r * 2))
+                context.stroke(star, with: .color(Color(red: 1, green: 0.92, blue: 1).opacity(a)), lineWidth: 1.1)
+                context.fill(Path(ellipseIn: CGRect(x: s.x - r * 0.6, y: s.y - r * 0.6, width: r * 1.2, height: r * 1.2)),
+                             with: .color(white.opacity(a)))
+            }
+        }
+
+        // Vitamin D tag
+        let tag = layout.vitaminDTag
+        let tagOn = selection == .vitaminD
+        context.fill(Path(roundedRect: tag, cornerRadius: 8.5),
+                     with: .color(tagOn ? white.opacity(0.95) : Self.uvbColor.opacity(0.9)))
+        context.draw(Text("vitamin D").font(.system(size: 11)).foregroundColor(tagOn ? Self.selectedText : white),
+                     at: CGPoint(x: tag.midX, y: tag.midY), anchor: .center)
+
+        // Wavelength ticks and labels
+        for i in 0..<SolarSpectrum.edges.count {
+            let x = layout.x(SolarSpectrum.positions[i])
+            var t = Path(); t.move(to: CGPoint(x: x, y: base)); t.addLine(to: CGPoint(x: x, y: base + 4))
+            context.stroke(t, with: .color(white.opacity(0.5)), lineWidth: 1)
+        }
+        for label in layout.tickLabels {
+            context.draw(Text(label.text).font(.system(size: 11)).foregroundColor(white.opacity(0.85)),
+                         at: CGPoint(x: label.frame.midX, y: label.frame.midY), anchor: .center)
+        }
+        context.draw(Text("nm").font(.system(size: 11)).foregroundColor(white.opacity(0.65)),
+                     at: CGPoint(x: layout.left - 12, y: base + 13), anchor: .trailing)
+
+        // Band names
+        for (i, frame) in layout.nameFrames.enumerated() {
+            let band = SolarSpectrum.Band(rawValue: i)!
+            let on = selection == .band(band)
+            if band == .uvb {
+                context.fill(Path(roundedRect: CGRect(x: frame.minX, y: frame.minY + 1, width: frame.width, height: 17), cornerRadius: 8.5),
+                             with: .color(on ? white.opacity(0.95) : Self.uvbColor.opacity(0.95)))
+                context.draw(Text(band.label).font(.system(size: 11, weight: .semibold)).foregroundColor(on ? Self.selectedText : white),
+                             at: CGPoint(x: frame.midX, y: frame.midY + 1), anchor: .center)
+            } else {
+                context.draw(Text(band.label).font(.system(size: 11)).foregroundColor(on ? white : white.opacity(0.8)),
+                             at: CGPoint(x: frame.midX, y: frame.midY + 1), anchor: .center)
+                if on {
+                    context.fill(Path(CGRect(x: frame.minX, y: frame.maxY + 1, width: frame.width, height: 1)), with: .color(white))
+                }
+            }
+        }
+    }
+
+    private static func nice(_ v: Double) -> Double {
+        guard v > 0 else { return 1 }
+        let p = pow(10, floor(log10(v))), f = v / p
+        return (f >= 5 ? 5 : f >= 2.5 ? 2.5 : f >= 2 ? 2 : 1) * p
+    }
+
+    /// A display colour for a wavelength: magenta-violet UV, the rainbow,
+    /// then deepening reds into the infrared.
+    static func color(_ l: Double) -> Color {
+        func mix(_ a: (Double, Double, Double), _ b: (Double, Double, Double), _ f: Double) -> Color {
+            let f = min(1, max(0, f))
+            return Color(red: (a.0 + (b.0 - a.0) * f) / 255, green: (a.1 + (b.1 - a.1) * f) / 255,
+                         blue: (a.2 + (b.2 - a.2) * f) / 255)
+        }
+        if l < 315 { return Color(red: 236 / 255, green: 110 / 255, blue: 1) }
+        if l < 400 { return mix((214, 120, 255), (186, 46, 255), (l - 315) / 85) }
+        if l <= 700 {
+            var r = 0.0, g = 0.0, b = 0.0
+            switch l {
+            case ..<440: r = (440 - l) / 60; b = 1
+            case ..<490: g = (l - 440) / 50; b = 1
+            case ..<510: g = 1; b = (510 - l) / 20
+            case ..<580: r = (l - 510) / 70; g = 1
+            case ..<645: r = 1; g = (645 - l) / 65
+            default: r = 1
+            }
+            return Color(red: 0.18 + 0.82 * r, green: 0.18 + 0.82 * g, blue: 0.18 + 0.82 * b)
+        }
+        if l < 1400 { return mix((255, 46, 46), (220, 70, 70), (l - 700) / 700) }
+        return mix((220, 70, 70), (130, 45, 68), (l - 1400) / 2600)
+    }
+}
