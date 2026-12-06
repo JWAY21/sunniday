@@ -97,7 +97,7 @@ final class WatchStore: NSObject, ObservableObject {
         clothing.exposureFactor * SunModel.ageFactor(age: age) * adaptationFactor
     }
 
-    var burnMinutes: Double? { SunModel.burnMinutes(uvIndex: uvNow, skinType: skinType) }
+    var burnMinutes: Double? { SunModel.burnMinutes(uvIndex: uvNow, skinType: skinType, sunscreen: sunscreen) }
 
     // MARK: Refresh
 

@@ -69,6 +69,17 @@ enum SunscreenLevel: Int, CaseIterable {
         case .spf100: return 0.01   // ~1% UV passes through (blocks 99%)
         }
     }
+
+    /// How many times longer it takes to burn while wearing this, as people
+    /// really put it on. The label SPF is tested at 2 mg/cm²; most people use
+    /// about half that or less, and in vivo SPF falls roughly exponentially
+    /// with the amount applied (Faurschou & Wulf, Br J Dermatol 2007), so half
+    /// the layer gives about the square root of the label: SPF 30 acts like ~5.
+    /// Deliberately on the cautious side for a burn warning. The vitamin D
+    /// side keeps the lab figure, which is cautious in the other direction.
+    var burnProtectionFactor: Double {
+        self == .none ? 1.0 : Double(rawValue).squareRoot()
+    }
 }
 
 enum SkinType: Int, CaseIterable {
@@ -154,10 +165,12 @@ enum SunModel {
         return uvIndex / medAtUV1
     }
 
-    /// Minutes to one MED (a just-pink burn) at a UV index.
-    static func burnMinutes(uvIndex: Double, skinType: SkinType) -> Double? {
+    /// Minutes to one MED (a just-pink burn) at a UV index, allowing for
+    /// sunscreen as it's really worn.
+    static func burnMinutes(uvIndex: Double, skinType: SkinType,
+                            sunscreen: SunscreenLevel = .none) -> Double? {
         guard uvIndex > 0, let medAtUV1 = medMinutesAtUV1[skinType.rawValue] else { return nil }
-        return medAtUV1 / uvIndex
+        return medAtUV1 / uvIndex * sunscreen.burnProtectionFactor
     }
 
     /// How vitamin-D-effective an MED is at a solar elevation: full credit at

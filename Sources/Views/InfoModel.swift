@@ -412,7 +412,7 @@ struct LimitsTab: View {
                     Bullet("The 1.5 sun-angle exponent approximates the gap between the sunburn and vitamin D action spectra. The vitamin D spectrum itself was still under formal revision in 2023.")
                     Bullet("Vitamin D per MED is treated as independent of skin tone, because the MED already encodes it; adding a pigment multiplier as well would count melanin twice. This follows Holick (1981), but it is a modelling choice.")
                     Bullet("The ceiling, 20,000 IU × 1.25, sits mid-range in a published spread of 10,000 to 25,000 that traces largely to one group's lamp-based work, and the underlying rule has a documented critique.")
-                    Bullet("The burn limit ignores sunscreen, so it's deliberately cautious if you're wearing some.")
+                    Bullet("The burn limit takes sunscreen as really worn, at about half the test layer: roughly the square root of the label SPF, so SPF 30 gives about 5× longer. Studies disagree on how fast protection falls with a thinner layer; this takes the steeper estimate, so it stays on the cautious side. It assumes you reapply as directed.")
                     Bullet("The daily ceiling resets at local midnight. Real recovery is gradual, so that boundary is arbitrary: sun late one evening and early the next morning counts as two fresh starts after only a few hours, and several heavy days in a row carry nothing forward.")
                 }
             }

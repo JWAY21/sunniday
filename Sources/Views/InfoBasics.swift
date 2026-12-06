@@ -28,7 +28,7 @@ struct BasicsTab: View {
                     ScreenRow(label: "Clouds",
                               text: "The forecast cloud cover. If the sky looks different, tap it and set what you see. It turns yellow while your correction is in use.")
                     ScreenRow(label: "Burn limit",
-                              text: "Roughly how long until one sunburn unit at the current UV, for your skin type. It ignores sunscreen, so it errs on the side of caution.")
+                              text: "Roughly how long until one sunburn unit at the current UV, for your skin type and sunscreen. It assumes sunscreen goes on thinner than the label's test, as it usually does, so SPF 30 counts as about five times longer, not thirty. Reapply every two hours and after swimming.")
                     ScreenRow(label: "Potential, or Rate",
                               text: "How fast you'd be making vitamin D right now if you stepped outside with the settings below. While you're tracking, it's labelled Rate. It falls as the sun lowers, and as the day's ceiling fills.")
                     ScreenRow(label: "Session and Today",

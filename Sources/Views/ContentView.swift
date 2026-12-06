@@ -440,9 +440,12 @@ struct ContentView: View {
                     Text(uvService.currentUV == 0 ? "---" : formatSafeTime(safeExposureTime))
                         .font(.system(size: 20, weight: .bold))
                         .foregroundColor(.white)
-                    Text(" ")
+                    // Says when sunscreen is stretching the figure, so the
+                    // longer time isn't mistaken for bare skin's.
+                    Text(vitaminDCalculator.sunscreenLevel == .none
+                         ? " " : "WITH \(vitaminDCalculator.sunscreenLevel.description.uppercased())")
                         .font(.system(size: 8, weight: .medium))
-                        .opacity(0)
+                        .foregroundColor(.white.opacity(0.5))
                 }
                 
                 VStack(spacing: 3) {
@@ -954,7 +957,8 @@ struct ContentView: View {
     }
     
     private var safeExposureTime: Int {
-        uvService.burnTimeMinutes[vitaminDCalculator.skinType.rawValue] ?? 60
+        let bare = Double(uvService.burnTimeMinutes[vitaminDCalculator.skinType.rawValue] ?? 60)
+        return max(1, Int(bare * vitaminDCalculator.sunscreenLevel.burnProtectionFactor))
     }
 
     /// Presented once the location prompt has been answered, so the Health

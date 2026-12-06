@@ -32,7 +32,8 @@ class VitaminDCalculator: ObservableObject {
     @Published var sessionVitaminD: Double = 0.0
     @Published var sessionStartTime: Date?
     @Published var skinTypeFromHealth = false
-    /// Erythemal dose accumulated this session — drives burn risk.
+    /// Erythemal dose reaching the skin this session, after sunscreen as it's
+    /// really worn — drives the burn warning.
     @Published var cumulativeMEDFraction: Double = 0.0
     /// Vitamin-D-effective dose accumulated this session: the erythemal dose
     /// weighted per-increment by solar elevation and sunscreen. Integrated
@@ -360,7 +361,7 @@ class VitaminDCalculator: ObservableObject {
         // elapsed time so a stuttering timer can't skew it.
         if uvIndex > 0 {
             let deltaMED = medFractionPerMinute(uvIndex: uvIndex) * (elapsed / 60.0)
-            cumulativeMEDFraction += deltaMED
+            cumulativeMEDFraction += deltaMED / sunscreenLevel.burnProtectionFactor
             // Weight this increment by the conditions during it, then bank it
             // into both the session and the shared daily accumulator.
             let deltaDose = deltaMED * doseWeighting
@@ -451,7 +452,7 @@ class VitaminDCalculator: ObservableObject {
 
     /// Add a dose to the running session and the day, as a tick does.
     private func bank(_ dose: (med: Double, weighted: Double)) {
-        cumulativeMEDFraction += dose.med
+        cumulativeMEDFraction += dose.med / sunscreenLevel.burnProtectionFactor
         cumulativeVitaminDDose += dose.weighted
         todaysDose += dose.weighted
         sessionVitaminD = incrementIU(from: sessionStartDayDose,
