@@ -125,12 +125,6 @@ struct ContentView: View {
                             uvSection
                             vitaminDSection
                             exposureToggle
-                            if vitaminDCalculator.isInSun {
-                                SpectrumCard(elevation: vitaminDCalculator.solarElevationDegrees(at: Date()),
-                                             cloudPercent: uvService.currentCloudCover,
-                                             uvIndex: uvService.currentUV)
-                                    .transition(.opacity)
-                            }
                             HStack(spacing: 12) {
                                 clothingSection
                                 sunscreenSection
@@ -138,6 +132,12 @@ struct ContentView: View {
                             HStack(spacing: 12) {
                                 skinTypeSection
                                 unitsSection
+                            }
+                            if vitaminDCalculator.isInSun {
+                                SpectrumCard(elevation: vitaminDCalculator.solarElevationDegrees(at: Date()),
+                                             cloudPercent: uvService.currentCloudCover,
+                                             uvIndex: uvService.currentUV)
+                                    .transition(.opacity)
                             }
                         }
                         .padding(.horizontal, 20)
