@@ -245,7 +245,8 @@ class VitaminDCalculator: ObservableObject {
         guard isInSun else { return }
         
         // Only reset session data if we're starting a new session (not resuming)
-        if sessionStartTime == nil {
+        let resuming = sessionStartTime != nil
+        if !resuming {
             sessionStartTime = Date()
             sessionVitaminD = 0.0
             cumulativeMEDFraction = 0.0
@@ -256,7 +257,11 @@ class VitaminDCalculator: ObservableObject {
             lastUpdateTime = Date()
         }
         
-        lastUV = uvIndex
+        // A restored session keeps its last reading until the forecast is in:
+        // on a cold launch the current UV reads 0 before the first fetch.
+        if !resuming || uvIndex > 0 || uvService?.lastSuccessfulUpdate != nil {
+            lastUV = uvIndex
+        }
 
         // Save initial session state
         saveActiveSession()
@@ -355,6 +360,18 @@ class VitaminDCalculator: ObservableObject {
 
         // Calculate actual time elapsed since last update (should be ~1 second)
         let elapsed = lastUpdateTime.map { now.timeIntervalSince($0) } ?? 1.0
+
+        // A long gap means the timer wasn't running: the app was in the
+        // background, or was quit and has just relaunched with a restored
+        // session. Leave it for the catch-up, which credits it from that
+        // stretch's hourly UV. Credited here, the whole gap went in at the one
+        // reading on hand, which on a cold launch is 0 until the forecast
+        // loads, and was then marked done: a walk taken with the app closed
+        // was silently lost, and the session looked as if it had restarted.
+        if elapsed > Self.catchUpGapThreshold {
+            Task { @MainActor in await self.catchUp() }
+            return
+        }
         lastUpdateTime = now
 
         // Advance the dose FIRST — synthesis is a function of it. Uses real
