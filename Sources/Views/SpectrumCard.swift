@@ -62,7 +62,8 @@ struct SpectrumCard: View {
                 }
             )
             .onTapGesture { location in
-                let hit = SpectrumLayout(size: motion.lastSize, view: view).hit(location)
+                let hit: SpectrumSelection? = motion.goldLabel?.insetBy(dx: -8, dy: -8).contains(location) == true
+                    ? .average : SpectrumLayout(size: motion.lastSize, view: view).hit(location)
                 guard let hit else { return }
                 UISelectionFeedbackGenerator().selectionChanged()
                 withAnimation(.easeInOut(duration: 0.2)) {
@@ -81,9 +82,10 @@ struct SpectrumCard: View {
                 }
                 Button("About the vitamin D window") { selection = .vitaminD }
                 Button("About today's peak") { selection = .peak }
+                Button("About the gold line") { selection = .average }
             }
 
-            infoPanel(snap)
+            infoPanel(snap, peak)
         }
         .padding(.horizontal, 12)
         .padding(.top, 16)
@@ -142,7 +144,7 @@ struct SpectrumCard: View {
     // MARK: Info panel
 
     @ViewBuilder
-    private func infoPanel(_ snap: SolarSpectrum.Snapshot) -> some View {
+    private func infoPanel(_ snap: SolarSpectrum.Snapshot, _ peak: SolarSpectrum.Snapshot) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             if let selection {
                 Text(selection.title)
@@ -151,12 +153,12 @@ struct SpectrumCard: View {
                 Text(selection.subtitle)
                     .font(.system(size: 12))
                     .foregroundColor(.white.opacity(0.75))
-                Text(selection.about)
+                Text(selection.about(in: view))
                     .font(.system(size: 13))
                     .foregroundColor(.white.opacity(0.95))
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 2)
-                Text(nowLine(selection, snap))
+                Text(nowLine(selection, snap, peak))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(.white)
                     .padding(.top, 2)
@@ -189,9 +191,18 @@ struct SpectrumCard: View {
 
     static func roundedWatts(_ w: Double) -> String { (Int((w / 10).rounded()) * 10).formatted() }
 
-    private func nowLine(_ selection: SpectrumSelection, _ snap: SolarSpectrum.Snapshot) -> String {
+    private func nowLine(_ selection: SpectrumSelection, _ snap: SolarSpectrum.Snapshot,
+                         _ peak: SolarSpectrum.Snapshot) -> String {
         guard snap.sunUp else { return "Right now: the sun is down." }
         switch selection {
+        case .average:
+            // Spread evenly, a curve's height is its total across the chart.
+            func mean(_ c: [Double]) -> Double { c.isEmpty ? 0 : c.reduce(0, +) / Double(c.count) }
+            let now = view == .full ? snap.total : mean(snap.uvCurve)
+            let best = max(view == .full ? peak.total : mean(peak.uvCurve), now)
+            let range = view == .full ? "" : " across 290–340 nm"
+            guard best > 0 else { return "Right now: about \(Self.watts(now)) W/m²\(range)." }
+            return "Right now: about \(Self.watts(now)) W/m²\(range), \(Int((now / best * 100).rounded()))% of today's peak."
         case .peak:
             return "Right now: about \(Self.roundedWatts(snap.total)) W/m² in total."
         case .band(let band):
@@ -231,9 +242,11 @@ enum SpectrumSelection: Equatable {
     case vitaminD
     case axis
     case peak
+    case average
 
     var title: String {
         switch self {
+        case .average: return "Today's peak, spread evenly"
         case .peak: return "Today's peak"
         case .band(let band): return band.title
         case .vitaminD: return "The vitamin D window"
@@ -243,6 +256,7 @@ enum SpectrumSelection: Equatable {
 
     var subtitle: String {
         switch self {
+        case .average: return "The gold line"
         case .peak: return "The sun at its highest, on a clear day"
         case .band(let band): return band.rangeText
         case .vitaminD: return "About 295–315 nm"
@@ -250,8 +264,17 @@ enum SpectrumSelection: Equatable {
         }
     }
 
+    func about(in view: SpectrumView) -> String {
+        if self == .average, view == .ultraviolet {
+            return "All the light from 290 to 340 nm at today's peak, flattened into one even height, so the number is that slice's total in W/m². Most of it is the start of UVA: the UVB that makes vitamin D is the small part left of 315. Ozone strips the shortest wavelengths hardest, which is why the curve climbs so steeply from 290."
+        }
+        return about
+    }
+
     var about: String {
         switch self {
+        case .average:
+            return "All the sunlight at today's peak, flattened into one even height. If the curve sat flat on the gold line it would carry the same energy as today's peak outline, so the number is the day's peak in W/m². Full midday sun is about 1,000. The curve itself runs above the line where sunlight is strongest, in the visible and near infrared, and below it in UV and the far infrared."
         case .peak:
             return "The outline is the light today could bring: the sun at its highest, with a clear sky and the forecast's clear-sky UV. The coloured curve is what's reaching you now, on the same scale, so you can see how much of the day's potential you're getting. Low sun and cloud pull it down, UVB most of all."
         case .band(let band): return band.about
@@ -359,6 +382,8 @@ final class SpectrumMotion {
     var uvbShare: Double = 0
     var sparkles: [Sparkle] = []
     var lastSize: CGSize = .zero
+    /// Where the gold value was last drawn, so it can be tapped.
+    var goldLabel: CGRect?
     var frameSeconds: Double = 0
     private var lastDate: Date?
 
@@ -603,11 +628,20 @@ private struct SpectrumRenderer {
         }
 
         // The gold average line goes over the light so it reads everywhere.
+        motion.goldLabel = nil
         if let goldY {
+            let goldOn = selection == .average
+            let goldText = Self.axisValue(peakAverage)
+            let goldWidth = SpectrumLayout.width(goldText, UIFont.systemFont(ofSize: 11, weight: .semibold))
+            let label = CGRect(x: layout.left - 5 - goldWidth, y: goldY - 7, width: goldWidth, height: 14)
+            motion.goldLabel = label
+            if goldOn {
+                context.fill(Path(CGRect(x: label.minX, y: label.maxY + 1, width: label.width, height: 1)), with: .color(Self.gold))
+            }
             var gold = Path(); gold.move(to: CGPoint(x: layout.left, y: goldY)); gold.addLine(to: CGPoint(x: layout.plotRight, y: goldY))
             context.stroke(gold, with: .color(.black.opacity(0.12)), style: StrokeStyle(lineWidth: 2.4, dash: [5, 4]))
-            context.stroke(gold, with: .color(Self.gold), style: StrokeStyle(lineWidth: 1.2, dash: [5, 4]))
-            context.draw(Text(Self.axisValue(peakAverage)).font(.system(size: 11, weight: .semibold)).foregroundColor(Self.gold),
+            context.stroke(gold, with: .color(Self.gold), style: StrokeStyle(lineWidth: goldOn ? 1.8 : 1.2, dash: [5, 4]))
+            context.draw(Text(goldText).font(.system(size: 11, weight: .semibold)).foregroundColor(Self.gold),
                          at: CGPoint(x: layout.left - 5, y: goldY), anchor: .trailing)
         }
 
