@@ -20,6 +20,8 @@ struct SpectrumCard: View {
     var sparkStream: SparkStream? = nil
 
     @State private var selection: SpectrumSelection?
+    @AppStorage("spectrumUVCloseUp") private var uvCloseUp = false
+    private var view: SpectrumView { uvCloseUp ? .ultraviolet : .full }
     @State private var motion = SpectrumMotion()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -37,26 +39,30 @@ struct SpectrumCard: View {
                 .font(.system(size: 10, weight: .bold))
                 .foregroundColor(.white.opacity(0.6))
                 .tracking(1.2)
-            Text(headline(snap, peak))
+            Text(headline(snap, peak, view))
                 .font(.system(size: 12, weight: .medium))
                 .foregroundColor(.white.opacity(0.85))
 
-            TimelineView(.animation) { timeline in
-                Canvas { context, size in
-                    motion.advance(toward: snap, peak: peak, now: timeline.date, reduceMotion: reduceMotion)
-                    SpectrumRenderer(motion: motion, selection: selection, sunUp: snap.sunUp,
-                                     time: timeline.date.timeIntervalSinceReferenceDate,
-                                     reduceMotion: reduceMotion,
-                                     sparksPerSecond: SparkStream.perSecond(iuPerHour: vitaminDRate),
-                                     stream: sparkStream)
-                        .draw(in: &context, size: size)
-                }
+            viewToggle
+                .padding(.top, 4)
+
+            ZStack {
+                chart(snap, peak, view)
+                    .id(view)
+                    .transition(.opacity)
             }
             .frame(height: 250)
             .anchorPreference(key: SparkAnchorsKey.self, value: .bounds) { SparkAnchors(source: $0) }
             .contentShape(Rectangle())
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 24).onEnded { drag in
+                    let dx = drag.translation.width, dy = drag.translation.height
+                    guard abs(dx) > 50, abs(dx) > abs(dy) * 1.5 else { return }
+                    show(dx < 0 ? .ultraviolet : .full)
+                }
+            )
             .onTapGesture { location in
-                let hit = SpectrumLayout(size: motion.lastSize).hit(location)
+                let hit = SpectrumLayout(size: motion.lastSize, view: view).hit(location)
                 guard let hit else { return }
                 UISelectionFeedbackGenerator().selectionChanged()
                 withAnimation(.easeInOut(duration: 0.2)) {
@@ -67,7 +73,10 @@ struct SpectrumCard: View {
             .accessibilityLabel("Light reaching you")
             .accessibilityValue(accessibilitySummary(snap))
             .accessibilityActions {
-                ForEach(SolarSpectrum.Band.allCases) { band in
+                Button(view == .full ? "Show the UV close-up" : "Show the full spectrum") {
+                    show(view == .full ? .ultraviolet : .full)
+                }
+                ForEach(view.bands) { band in
                     Button("About \(band.title)") { selection = .band(band) }
                 }
                 Button("About the vitamin D window") { selection = .vitaminD }
@@ -82,6 +91,52 @@ struct SpectrumCard: View {
         .frame(maxWidth: .infinity)
         .background(Color.black.opacity(0.2))
         .cornerRadius(20)
+    }
+
+    private func chart(_ snap: SolarSpectrum.Snapshot, _ peak: SolarSpectrum.Snapshot, _ view: SpectrumView) -> some View {
+        TimelineView(.animation) { timeline in
+            Canvas { context, size in
+                motion.advance(toward: snap, peak: peak, now: timeline.date, reduceMotion: reduceMotion)
+                SpectrumRenderer(motion: motion, view: view, selection: selection, sunUp: snap.sunUp,
+                                 time: timeline.date.timeIntervalSinceReferenceDate,
+                                 reduceMotion: reduceMotion,
+                                 sparksPerSecond: SparkStream.perSecond(iuPerHour: vitaminDRate),
+                                 stream: sparkStream)
+                    .draw(in: &context, size: size)
+            }
+        }
+    }
+
+    // MARK: View toggle
+
+    private var viewToggle: some View {
+        HStack(spacing: 0) {
+            ForEach([SpectrumView.full, .ultraviolet], id: \.self) { option in
+                let on = view == option
+                Button { show(option) } label: {
+                    Text(option.title)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(on ? .white : .white.opacity(0.6))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(Color.white.opacity(on ? 0.25 : 0)))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .background(Capsule().fill(Color.black.opacity(0.15)))
+    }
+
+    private func show(_ option: SpectrumView) {
+        guard option != view else { return }
+        UISelectionFeedbackGenerator().selectionChanged()
+        withAnimation(.easeInOut(duration: 0.3)) {
+            uvCloseUp = option == .ultraviolet
+            if case .band(let band) = selection, !option.bands.contains(band) { selection = nil }
+        }
     }
 
     // MARK: Info panel
@@ -119,7 +174,13 @@ struct SpectrumCard: View {
         .cornerRadius(12)
     }
 
-    private func headline(_ snap: SolarSpectrum.Snapshot, _ peak: SolarSpectrum.Snapshot) -> String {
+    private func headline(_ snap: SolarSpectrum.Snapshot, _ peak: SolarSpectrum.Snapshot, _ view: SpectrumView) -> String {
+        if view == .ultraviolet {
+            let uvbNow = snap.bandWatts[0], uvbPeak = max(peak.bandWatts[0], uvbNow)
+            let peakText = peak.sunUp ? "\(Self.watts(uvbPeak)) at today's peak" : nil
+            guard snap.sunUp else { return peakText.map { "The sun is down · UVB \($0)" } ?? "The sun is down" }
+            return "UVB about \(Self.watts(uvbNow)) W/m² now" + (peakText.map { " · \($0)" } ?? "")
+        }
         let peakText = peak.sunUp ? "\(Self.roundedWatts(max(peak.total, snap.total))) W/m² at today's peak" : nil
         guard snap.sunUp else { return peakText.map { "The sun is down · \($0)" } ?? "The sun is down" }
         guard let peakText else { return "About \(Self.roundedWatts(snap.total)) W/m² of sunlight" }
@@ -202,6 +263,67 @@ enum SpectrumSelection: Equatable {
     }
 }
 
+// MARK: - Views
+
+/// The two ways the chart can be drawn: the whole spectrum on a stretched
+/// axis, or a linear close-up of UVB and the start of UVA.
+enum SpectrumView: Hashable {
+    case full, ultraviolet
+
+    var title: String { self == .full ? "Full spectrum" : "UV close-up" }
+
+    func position(of l: Double) -> Double {
+        switch self {
+        case .full:
+            if let i = SolarSpectrum.edges.firstIndex(of: l) { return SolarSpectrum.positions[i] }
+            return SolarSpectrum.Axis.position(of: l)
+        case .ultraviolet:
+            let r = SolarSpectrum.ultravioletRange
+            return (l - r.lowerBound) / (r.upperBound - r.lowerBound)
+        }
+    }
+
+    func wavelength(at x: Double) -> Double {
+        switch self {
+        case .full: return SolarSpectrum.Axis.wavelength(at: x)
+        case .ultraviolet:
+            let r = SolarSpectrum.ultravioletRange
+            return r.lowerBound + x * (r.upperBound - r.lowerBound)
+        }
+    }
+
+    var bands: [SolarSpectrum.Band] { self == .full ? SolarSpectrum.Band.allCases : [.uvb, .uva] }
+
+    /// Where a band sits across the chart, clipped to what this view shows.
+    func span(_ band: SolarSpectrum.Band) -> ClosedRange<Double>? {
+        switch self {
+        case .full:
+            return SolarSpectrum.positions[band.rawValue]...SolarSpectrum.positions[band.rawValue + 1]
+        case .ultraviolet:
+            let r = SolarSpectrum.ultravioletRange
+            let lo = max(band.lower, r.lowerBound), hi = min(band.upper, r.upperBound)
+            guard hi > lo else { return nil }
+            return position(of: lo)...position(of: hi)
+        }
+    }
+
+    /// Band edges inside the chart.
+    var dividers: [Double] {
+        switch self {
+        case .full: return Array(SolarSpectrum.positions.dropFirst().dropLast())
+        case .ultraviolet: return [position(of: 315)]
+        }
+    }
+
+    /// Tick wavelengths, most important first so the rest give way.
+    var ticks: [Double] {
+        switch self {
+        case .full: return [700, 1400, 400, 4000, 290, 315]
+        case .ultraviolet: return [290, 300, 310, 320, 330, 340]
+        }
+    }
+}
+
 // MARK: - Motion
 
 /// Frame-to-frame state: the eased curve and the UVB sparkles. A plain class
@@ -212,10 +334,28 @@ final class SpectrumMotion {
         var age: Double, life: Double
     }
 
-    var curve: [Double] = []
-    /// Today's peak spectrum, drawn as the outline.
-    var outline: [Double] = []
-    var scale: Double = 1
+    /// One chart's eased curve, today's peak outline and fixed scale.
+    struct Track {
+        var curve: [Double] = []
+        var outline: [Double] = []
+        var scale: Double = 1
+
+        /// `k` nil snaps straight to the target.
+        mutating func ease(curve target: [Double], outline peak: [Double], scale targetScale: Double, k: Double?) {
+            guard let k, curve.count == target.count, outline.count == peak.count else {
+                curve = target; outline = peak
+                if targetScale > 0 { scale = targetScale }
+                return
+            }
+            for i in curve.indices { curve[i] += (target[i] - curve[i]) * k }
+            for i in outline.indices { outline[i] += (peak[i] - outline[i]) * k }
+            if targetScale > 0 { scale += (targetScale - scale) * k }
+        }
+    }
+
+    var full = Track()
+    var ultraviolet = Track()
+    func track(_ view: SpectrumView) -> Track { view == .full ? full : ultraviolet }
     var uvbShare: Double = 0
     var sparkles: [Sparkle] = []
     var lastSize: CGSize = .zero
@@ -227,23 +367,13 @@ final class SpectrumMotion {
         lastDate = now
         frameSeconds = dt
         let share = snap.total > 0 ? snap.bandWatts[0] / snap.total * 100 : 0
-        // Fixed to today's peak when it's known; the live curve can only top
-        // it on a day the forecast UV beats its own clear-sky figure.
-        let targetScale = max(peak.peak, snap.peak)
-        if curve.count != snap.curve.count || reduceMotion {
-            curve = snap.curve
-            outline = peak.curve
-            if targetScale > 0 { scale = targetScale }
-            uvbShare = share
-            return
-        }
-        // About 7% a frame at 60 fps, whatever the actual frame rate.
-        let k = 1 - exp(-dt * 4.2)
-        for i in curve.indices { curve[i] += (snap.curve[i] - curve[i]) * k }
-        if outline.count != peak.curve.count { outline = peak.curve }
-        for i in outline.indices { outline[i] += (peak.curve[i] - outline[i]) * k }
-        if targetScale > 0 { scale += (targetScale - scale) * k }
-        uvbShare += (share - uvbShare) * k
+        // Both charts are fixed to today's peak when it's known; the live
+        // curve can only top it on a day the forecast UV beats its own
+        // clear-sky figure. About 7% a frame at 60 fps, whatever the frame rate.
+        let k: Double? = reduceMotion || dt == 0 ? nil : 1 - exp(-dt * 4.2)
+        full.ease(curve: snap.curve, outline: peak.curve, scale: max(peak.peak, snap.peak), k: k)
+        ultraviolet.ease(curve: snap.uvCurve, outline: peak.uvCurve, scale: max(peak.uvPeak, snap.uvPeak), k: k)
+        uvbShare = k.map { uvbShare + (share - uvbShare) * $0 } ?? share
     }
 }
 
@@ -252,6 +382,7 @@ final class SpectrumMotion {
 /// Where everything sits, shared by drawing and tap handling.
 struct SpectrumLayout {
     let size: CGSize
+    let view: SpectrumView
     let left: CGFloat = 36
     let right: CGFloat = 16
     let top: CGFloat = 30
@@ -270,14 +401,15 @@ struct SpectrumLayout {
         ceil((s as NSString).size(withAttributes: [.font: font]).width)
     }
 
-    func bandRect(_ band: SolarSpectrum.Band) -> CGRect {
-        let x0 = x(SolarSpectrum.positions[band.rawValue]), x1 = x(SolarSpectrum.positions[band.rawValue + 1])
+    func bandRect(_ band: SolarSpectrum.Band) -> CGRect? {
+        guard let span = view.span(band) else { return nil }
+        let x0 = x(span.lowerBound), x1 = x(span.upperBound)
         return CGRect(x: x0, y: top, width: x1 - x0, height: base - top)
     }
 
     var vitaminDTag: CGRect {
         let w = Self.width("vitamin D", Self.labelFont) + 12
-        return CGRect(x: x(SolarSpectrum.Axis.position(of: 295)) + 1, y: top - 26, width: w, height: 17)
+        return CGRect(x: x(view.position(of: 295)) + 1, y: top - 26, width: w, height: 17)
     }
 
     var peakLegend: CGRect {
@@ -292,12 +424,14 @@ struct SpectrumLayout {
 
     /// Band names, each centred under its band. Names are never dropped: if
     /// two would touch, they nudge apart just enough.
-    var nameFrames: [CGRect] {
+    var nameFrames: [(band: SolarSpectrum.Band, frame: CGRect)] {
         let pad: CGFloat = 3
-        var items: [(x0: CGFloat, w: CGFloat)] = SolarSpectrum.Band.allCases.map { band in
+        let bands = view.bands
+        var items: [(x0: CGFloat, w: CGFloat)] = bands.map { band in
             let pill = band == .uvb
             let w = Self.width(band.label, pill ? Self.pillFont : Self.labelFont) + (pill ? 10 : 0)
-            let centre = x((SolarSpectrum.positions[band.rawValue] + SolarSpectrum.positions[band.rawValue + 1]) / 2)
+            let span = view.span(band) ?? 0...0
+            let centre = x((span.lowerBound + span.upperBound) / 2)
             return (centre - w / 2, w)
         }
         for _ in 0..<30 {
@@ -311,19 +445,18 @@ struct SpectrumLayout {
             if items[last].x0 + items[last].w > size.width - 2 { items[last].x0 = size.width - 2 - items[last].w; moved = true }
             if !moved { break }
         }
-        return items.map { CGRect(x: $0.x0, y: base + 22, width: $0.w, height: 18) }
+        return zip(bands, items).map { ($0, CGRect(x: $1.x0, y: base + 22, width: $1.w, height: 18)) }
     }
 
     /// Wavelength marks centred under their ticks. When space is tight the
-    /// least useful give way, 315 first; 400, 700 and 1,400 always show.
+    /// least useful give way first (`view.ticks` is in priority order).
     var tickLabels: [(text: String, frame: CGRect)] {
-        let priority = [3, 4, 2, 5, 0, 1]
         var used: [ClosedRange<CGFloat>] = []
         var out: [(String, CGRect)] = []
-        for i in priority {
-            let text = Int(SolarSpectrum.edges[i]).formatted()
+        for l in view.ticks {
+            let text = Int(l).formatted()
             let w = Self.width(text, Self.labelFont)
-            let x0 = x(SolarSpectrum.positions[i]) - w / 2
+            let x0 = x(view.position(of: l)) - w / 2
             let span = (x0 - 4)...(x0 + w + 4)
             if used.contains(where: { $0.overlaps(span) }) { continue }
             used.append(x0...(x0 + w))
@@ -337,10 +470,10 @@ struct SpectrumLayout {
         if vitaminDTag.insetBy(dx: -slop, dy: -slop).contains(p) { return .vitaminD }
         if axisLabel.insetBy(dx: -slop, dy: -slop).contains(p) { return .axis }
         if peakLegend.insetBy(dx: -slop, dy: -slop).contains(p) { return .peak }
-        for (i, frame) in nameFrames.enumerated() where frame.insetBy(dx: -slop, dy: -slop).contains(p) {
-            return .band(SolarSpectrum.Band(rawValue: i)!)
+        for item in nameFrames where item.frame.insetBy(dx: -slop, dy: -slop).contains(p) {
+            return .band(item.band)
         }
-        for band in SolarSpectrum.Band.allCases where bandRect(band).contains(p) { return .band(band) }
+        for band in view.bands where bandRect(band)?.contains(p) == true { return .band(band) }
         return nil
     }
 }
@@ -349,6 +482,7 @@ struct SpectrumLayout {
 
 private struct SpectrumRenderer {
     let motion: SpectrumMotion
+    let view: SpectrumView
     let selection: SpectrumSelection?
     let sunUp: Bool
     let time: Double
@@ -359,30 +493,29 @@ private struct SpectrumRenderer {
     private static let uvbColor = Color(red: 240 / 255, green: 100 / 255, blue: 1)
     private static let selectedText = Color(red: 155 / 255, green: 47 / 255, blue: 181 / 255)
 
-    private static let line: Gradient = {
+    private static func gradient(_ view: SpectrumView, opacity: Double) -> Gradient {
         Gradient(stops: (0...80).map { i in
             let x = Double(i) / 80
-            return .init(color: color(SolarSpectrum.Axis.wavelength(at: x)), location: x)
+            return .init(color: color(view.wavelength(at: x)).opacity(opacity), location: x)
         })
-    }()
-
-    private static let fill: Gradient = {
-        Gradient(stops: (0...80).map { i in
-            let x = Double(i) / 80
-            return .init(color: color(SolarSpectrum.Axis.wavelength(at: x)).opacity(0.75), location: x)
-        })
-    }()
+    }
+    private static let fullLine = gradient(.full, opacity: 1)
+    private static let fullFill = gradient(.full, opacity: 0.75)
+    private static let uvLine = gradient(.ultraviolet, opacity: 1)
+    private static let uvFill = gradient(.ultraviolet, opacity: 0.75)
+    private var line: Gradient { view == .full ? Self.fullLine : Self.uvLine }
+    private var fill: Gradient { view == .full ? Self.fullFill : Self.uvFill }
 
     func draw(in context: inout GraphicsContext, size: CGSize) {
         motion.lastSize = size
-        let layout = SpectrumLayout(size: size)
+        let layout = SpectrumLayout(size: size, view: view)
         let base = layout.base, top = layout.top, height = base - top
-        let scale = max(motion.scale, 1e-6)
+        let track = motion.track(view)
+        let scale = max(track.scale, 1e-6)
         func y(_ v: Double) -> CGFloat { base - height * CGFloat((max(0, v) / scale).squareRoot()) }
 
         // Selected band
-        if case .band(let band) = selection {
-            let r = layout.bandRect(band)
+        if case .band(let band) = selection, let r = layout.bandRect(band) {
             context.fill(Path(CGRect(x: r.minX, y: top - 4, width: r.width, height: base - top + 4)),
                          with: .color(.white.opacity(0.1)))
         }
@@ -394,7 +527,7 @@ private struct SpectrumRenderer {
                 let ly = y(v)
                 var line = Path(); line.move(to: CGPoint(x: layout.left, y: ly)); line.addLine(to: CGPoint(x: layout.plotRight, y: ly))
                 context.stroke(line, with: .color(white.opacity(0.3)), style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
-                context.draw(Text(Int(v).formatted()).font(.system(size: 11)).foregroundColor(white.opacity(0.78)),
+                context.draw(Text(Self.axisValue(v)).font(.system(size: 11)).foregroundColor(white.opacity(0.78)),
                              at: CGPoint(x: layout.left - 5, y: ly), anchor: .trailing)
             }
         }
@@ -407,10 +540,10 @@ private struct SpectrumRenderer {
         }
 
         // The curve
-        let curve = motion.curve
+        let curve = track.curve
         let n = curve.count
         guard n > 1 else { return }
-        let outline = motion.outline.count == n ? motion.outline : []
+        let outline = track.outline.count == n ? track.outline : []
         func px(_ i: Int) -> CGFloat { layout.left + (CGFloat(i) + 0.5) / CGFloat(n) * layout.plotWidth }
         // Today's peak, never below the live curve.
         func oy(_ i: Int) -> CGFloat { y(max(outline[i], curve[i])) }
@@ -430,7 +563,7 @@ private struct SpectrumRenderer {
             if i == 0 { edge.move(to: p) } else { edge.addLine(to: p) }
         }
         area.addLine(to: CGPoint(x: layout.plotRight, y: base)); area.closeSubpath()
-        context.fill(area, with: .linearGradient(Self.fill, startPoint: CGPoint(x: layout.left, y: 0),
+        context.fill(area, with: .linearGradient(fill, startPoint: CGPoint(x: layout.left, y: 0),
                                                  endPoint: CGPoint(x: layout.plotRight, y: 0)))
         context.stroke(edge, with: .color(white.opacity(0.35)), lineWidth: 1)
 
@@ -441,17 +574,17 @@ private struct SpectrumRenderer {
                 let p = CGPoint(x: px(i), y: oy(i))
                 if i == 0 { peakLine.move(to: p) } else { peakLine.addLine(to: p) }
             }
-            let shading = GraphicsContext.Shading.linearGradient(Self.line, startPoint: CGPoint(x: layout.left, y: 0),
+            let shading = GraphicsContext.Shading.linearGradient(line, startPoint: CGPoint(x: layout.left, y: 0),
                                                                  endPoint: CGPoint(x: layout.plotRight, y: 0))
-            let round = StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round)
-            context.stroke(peakLine, with: .color(.white.opacity(0.28)), style: StrokeStyle(lineWidth: 3.6, lineCap: .round, lineJoin: .round))
+            let round = StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round)
+            context.stroke(peakLine, with: .color(.white.opacity(0.28)), style: StrokeStyle(lineWidth: 2.8, lineCap: .round, lineJoin: .round))
             context.stroke(peakLine, with: shading, style: round)
 
             let legend = layout.peakLegend
             let legendOn = selection == .peak
             var sample = Path()
             sample.move(to: CGPoint(x: legend.minX, y: legend.midY)); sample.addLine(to: CGPoint(x: legend.minX + 18, y: legend.midY))
-            context.stroke(sample, with: .linearGradient(Self.line, startPoint: CGPoint(x: legend.minX, y: 0),
+            context.stroke(sample, with: .linearGradient(line, startPoint: CGPoint(x: legend.minX, y: 0),
                                                          endPoint: CGPoint(x: legend.minX + 18, y: 0)),
                            style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
             context.draw(Text("today's peak").font(.system(size: 11)).foregroundColor(legendOn ? white : white.opacity(0.78)),
@@ -463,7 +596,7 @@ private struct SpectrumRenderer {
         }
 
         // UVB, the special one
-        let uvbEnd = Int((SolarSpectrum.positions[1] * Double(n)).rounded())
+        let uvbEnd = Int((view.position(of: 315) * Double(n)).rounded())
         var uvb = Path(); uvb.move(to: CGPoint(x: layout.left, y: base))
         var uvbEdge = Path()
         for i in 0...min(uvbEnd, n - 1) {
@@ -477,8 +610,8 @@ private struct SpectrumRenderer {
         context.stroke(uvbEdge, with: .color(white), lineWidth: 1.6)
 
         // Band dividers and axes
-        for i in 1..<(SolarSpectrum.edges.count - 1) {
-            let x = layout.x(SolarSpectrum.positions[i])
+        for position in view.dividers {
+            let x = layout.x(position)
             var d = Path(); d.move(to: CGPoint(x: x, y: top)); d.addLine(to: CGPoint(x: x, y: base))
             context.stroke(d, with: .color(white.opacity(0.2)), lineWidth: 1)
         }
@@ -530,8 +663,8 @@ private struct SpectrumRenderer {
                      at: CGPoint(x: tag.midX, y: tag.midY), anchor: .center)
 
         // Wavelength ticks and labels
-        for i in 0..<SolarSpectrum.edges.count {
-            let x = layout.x(SolarSpectrum.positions[i])
+        for l in view.ticks {
+            let x = layout.x(view.position(of: l))
             var t = Path(); t.move(to: CGPoint(x: x, y: base)); t.addLine(to: CGPoint(x: x, y: base + 4))
             context.stroke(t, with: .color(white.opacity(0.5)), lineWidth: 1)
         }
@@ -543,8 +676,7 @@ private struct SpectrumRenderer {
                      at: CGPoint(x: layout.left - 12, y: base + 13), anchor: .trailing)
 
         // Band names
-        for (i, frame) in layout.nameFrames.enumerated() {
-            let band = SolarSpectrum.Band(rawValue: i)!
+        for (band, frame) in layout.nameFrames {
             let on = selection == .band(band)
             if band == .uvb {
                 context.fill(Path(roundedRect: CGRect(x: frame.minX, y: frame.minY + 1, width: frame.width, height: 17), cornerRadius: 8.5),
@@ -559,6 +691,12 @@ private struct SpectrumRenderer {
                 }
             }
         }
+    }
+
+    private static func axisValue(_ v: Double) -> String {
+        if v >= 10 { return Int(v.rounded()).formatted() }
+        if v >= 1 { return String(format: "%g", (v * 10).rounded() / 10) }
+        return String(format: "%g", (v * 100).rounded() / 100)
     }
 
     private static func nice(_ v: Double) -> Double {

@@ -71,6 +71,8 @@ enum SolarSpectrum {
     static let edges: [Double] = [290, 315, 400, 700, 1400, 4000]
     static let positions: [Double] = [0, 0.12, 0.27, 0.52, 0.73, 1]
     static let vitaminDWindow: ClosedRange<Double> = 295...315
+    /// The UV close-up: all of UVB and the start of UVA, on a linear axis.
+    static let ultravioletRange: ClosedRange<Double> = 290...340
 
     // MARK: Chart axis
 
@@ -201,12 +203,16 @@ enum SolarSpectrum {
         /// share of the total.
         var curve: [Double]
         var peak: Double
+        /// The same, across `ultravioletRange` on a linear axis.
+        var uvCurve: [Double]
+        var uvPeak: Double
         var bandWatts: [Double]
         var vitaminDWatts: Double
         var total: Double
         var sunUp: Bool
 
         static let dark = Snapshot(curve: Array(repeating: 0, count: samples), peak: 0,
+                                   uvCurve: Array(repeating: 0, count: samples), uvPeak: 0,
                                    bandWatts: Array(repeating: 0, count: Band.allCases.count),
                                    vitaminDWatts: 0, total: 0, sunUp: false)
     }
@@ -231,6 +237,12 @@ enum SolarSpectrum {
             curve[i] = sum
         }
 
+        let uv = ultravioletRange, uvWidth = uv.upperBound - uv.lowerBound
+        let uvCurve = (0..<n).map { i in
+            max(0, irradiance(uv.lowerBound + (Double(i) + 0.5) / Double(n) * uvWidth,
+                              elevation: elevation, cloud: cloud, uvbScale: scale)) * uvWidth
+        }
+
         var bands = [Double](repeating: 0, count: Band.allCases.count)
         var vitaminD = 0.0
         var l = 290.0
@@ -243,7 +255,8 @@ enum SolarSpectrum {
             l += step
         }
         let total = bands.reduce(0, +)
-        return Snapshot(curve: curve, peak: curve.max() ?? 0, bandWatts: bands,
+        return Snapshot(curve: curve, peak: curve.max() ?? 0,
+                        uvCurve: uvCurve, uvPeak: uvCurve.max() ?? 0, bandWatts: bands,
                         vitaminDWatts: vitaminD, total: total, sunUp: total > 0)
     }
 }
