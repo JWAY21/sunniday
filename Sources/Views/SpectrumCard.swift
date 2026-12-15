@@ -246,7 +246,7 @@ enum SpectrumSelection: Equatable {
 
     var title: String {
         switch self {
-        case .average: return "Today's peak, spread evenly"
+        case .average: return "Today's peak average"
         case .peak: return "Today's peak"
         case .band(let band): return band.title
         case .vitaminD: return "The vitamin D window"
@@ -266,7 +266,7 @@ enum SpectrumSelection: Equatable {
 
     func about(in view: SpectrumView) -> String {
         if self == .average, view == .ultraviolet {
-            return "All the light from 290 to 340 nm at today's peak, flattened into one even height, so the number is that slice's total in W/m². Most of it is the start of UVA: the UVB that makes vitamin D is the small part left of 315. Ozone strips the shortest wavelengths hardest, which is why the curve climbs so steeply from 290."
+            return "The average height of today's peak outline from 290 to 340 nm. Most of it is UVA; UVB is the part left of 315."
         }
         return about
     }
@@ -274,7 +274,7 @@ enum SpectrumSelection: Equatable {
     var about: String {
         switch self {
         case .average:
-            return "All the sunlight at today's peak, flattened into one even height. If the curve sat flat on the gold line it would carry the same energy as today's peak outline, so the number is the day's peak in W/m². Full midday sun is about 1,000. The curve itself runs above the line where sunlight is strongest, in the visible and near infrared, and below it in UV and the far infrared."
+            return "The average height of today's peak outline. That average is the day's peak sunlight in W/m²."
         case .peak:
             return "The outline is the light today could bring: the sun at its highest, with a clear sky and the forecast's clear-sky UV. The coloured curve is what's reaching you now, on the same scale, so you can see how much of the day's potential you're getting. Low sun and cloud pull it down, UVB most of all."
         case .band(let band): return band.about
