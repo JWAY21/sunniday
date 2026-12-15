@@ -135,14 +135,13 @@ struct ContentView: View {
                                 skinTypeSection
                                 unitsSection
                             }
-                            if vitaminDCalculator.isInSun {
-                                SpectrumCard(elevation: vitaminDCalculator.solarElevationDegrees(at: Date()),
-                                             cloudPercent: uvService.currentCloudCover,
-                                             uvIndex: uvService.currentUV,
-                                             vitaminDRate: vitaminDCalculator.currentVitaminDRate,
-                                             sparkStream: sparkStream)
-                                    .transition(.opacity)
-                            }
+                            SpectrumCard(elevation: vitaminDCalculator.solarElevationDegrees(at: Date()),
+                                         cloudPercent: uvService.currentCloudCover,
+                                         uvIndex: uvService.currentUV,
+                                         peakElevation: todaysPeakElevation,
+                                         peakUVIndex: max(uvService.clearSkyMaxUV, uvService.maxUV),
+                                         vitaminDRate: vitaminDCalculator.isInSun ? vitaminDCalculator.currentVitaminDRate : 0,
+                                         sparkStream: sparkStream)
                         }
                         // Sparkles fly from the spectrum card to the session
                         // total over everything in between.
@@ -311,6 +310,12 @@ struct ContentView: View {
         }
     }
     
+    /// The sun's height at solar noon today, halfway between sunrise and sunset.
+    private var todaysPeakElevation: Double? {
+        guard let rise = uvService.todaySunrise, let set = uvService.todaySunset, set > rise else { return nil }
+        return vitaminDCalculator.solarElevationDegrees(at: rise.addingTimeInterval(set.timeIntervalSince(rise) / 2))
+    }
+
     private var backgroundGradient: some View {
         LinearGradient(
             colors: currentGradientColors.isEmpty ? [Color(hex: "7f92d6"), Color(hex: "a9a3e0")] : currentGradientColors,

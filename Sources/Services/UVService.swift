@@ -50,7 +50,7 @@ class UVService: ObservableObject {
     @Published var maxUV: Double = 0.0
     /// Today's clear-sky max UV from the API — fallback ceiling for the
     /// cloud-override back-calculation when hourly clear-sky data is missing.
-    private var clearSkyMaxUV: Double = 0.0
+    private(set) var clearSkyMaxUV: Double = 0.0
     /// Clear-sky UV for the *current hour* (interpolated). This is the correct
     /// baseline for a cloud override: it already answers "what would the UV be
     /// right now with no cloud", so an override is a straight multiply with no

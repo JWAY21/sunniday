@@ -8,6 +8,11 @@ struct SpectrumCard: View {
     let elevation: Double?
     let cloudPercent: Double
     let uvIndex: Double
+    /// The sun's highest point today and the clear-sky UV index there. The
+    /// spectrum at that moment is drawn as an outline and fixes the scale,
+    /// so the live curve shows how much of the day's potential is here now.
+    var peakElevation: Double? = nil
+    var peakUVIndex: Double = 0
     /// Session vitamin D rate in IU per hour; sets how many sparkles rise.
     var vitaminDRate: Double = 0
     /// When given, sparkles are handed off to fly to the session total
@@ -24,18 +29,21 @@ struct SpectrumCard: View {
         let snap = SolarSpectrum.snapshot(elevation: elevation.map { ($0 * 10).rounded() / 10 },
                                           cloudPercent: cloudPercent.rounded(),
                                           uvIndex: (uvIndex * 10).rounded() / 10)
+        let peak = SolarSpectrum.snapshot(elevation: peakElevation.map { ($0 * 10).rounded() / 10 },
+                                          cloudPercent: 0,
+                                          uvIndex: (peakUVIndex * 10).rounded() / 10)
         VStack(spacing: 6) {
             Text("LIGHT REACHING YOU")
                 .font(.system(size: 10, weight: .bold))
                 .foregroundColor(.white.opacity(0.6))
                 .tracking(1.2)
-            Text(snap.sunUp ? "About \(Int((snap.total / 10).rounded()) * 10) W/m² of sunlight" : "The sun is down")
+            Text(headline(snap, peak))
                 .font(.system(size: 12, weight: .medium))
                 .foregroundColor(.white.opacity(0.85))
 
             TimelineView(.animation) { timeline in
                 Canvas { context, size in
-                    motion.advance(toward: snap, now: timeline.date, reduceMotion: reduceMotion)
+                    motion.advance(toward: snap, peak: peak, now: timeline.date, reduceMotion: reduceMotion)
                     SpectrumRenderer(motion: motion, selection: selection, sunUp: snap.sunUp,
                                      time: timeline.date.timeIntervalSinceReferenceDate,
                                      reduceMotion: reduceMotion,
@@ -63,6 +71,7 @@ struct SpectrumCard: View {
                     Button("About \(band.title)") { selection = .band(band) }
                 }
                 Button("About the vitamin D window") { selection = .vitaminD }
+                Button("About today's peak") { selection = .peak }
             }
 
             infoPanel(snap)
@@ -97,7 +106,7 @@ struct SpectrumCard: View {
                     .foregroundColor(.white)
                     .padding(.top, 2)
             } else {
-                Text("Tap a band, the vitamin D tag or W/m² to learn more")
+                Text("Tap a band, a tag or W/m² to learn more")
                     .font(.system(size: 12))
                     .foregroundColor(.white.opacity(0.75))
                     .frame(maxWidth: .infinity, alignment: .center)
@@ -110,9 +119,20 @@ struct SpectrumCard: View {
         .cornerRadius(12)
     }
 
+    private func headline(_ snap: SolarSpectrum.Snapshot, _ peak: SolarSpectrum.Snapshot) -> String {
+        let peakText = peak.sunUp ? "\(Self.roundedWatts(max(peak.total, snap.total))) W/m² at today's peak" : nil
+        guard snap.sunUp else { return peakText.map { "The sun is down · \($0)" } ?? "The sun is down" }
+        guard let peakText else { return "About \(Self.roundedWatts(snap.total)) W/m² of sunlight" }
+        return "About \(Self.roundedWatts(snap.total)) W/m² now · \(peakText)"
+    }
+
+    static func roundedWatts(_ w: Double) -> String { (Int((w / 10).rounded()) * 10).formatted() }
+
     private func nowLine(_ selection: SpectrumSelection, _ snap: SolarSpectrum.Snapshot) -> String {
         guard snap.sunUp else { return "Right now: the sun is down." }
         switch selection {
+        case .peak:
+            return "Right now: about \(Self.roundedWatts(snap.total)) W/m² in total."
         case .band(let band):
             let w = snap.bandWatts[band.rawValue]
             return "Right now: about \(Self.watts(w)) W/m², \(Self.percent(w / snap.total * 100)) of the sunlight reaching you."
@@ -149,9 +169,11 @@ enum SpectrumSelection: Equatable {
     case band(SolarSpectrum.Band)
     case vitaminD
     case axis
+    case peak
 
     var title: String {
         switch self {
+        case .peak: return "Today's peak"
         case .band(let band): return band.title
         case .vitaminD: return "The vitamin D window"
         case .axis: return "Watts per square metre"
@@ -160,6 +182,7 @@ enum SpectrumSelection: Equatable {
 
     var subtitle: String {
         switch self {
+        case .peak: return "The sun at its highest, on a clear day"
         case .band(let band): return band.rangeText
         case .vitaminD: return "About 295–315 nm"
         case .axis: return "How much sunlight energy arrives"
@@ -168,11 +191,13 @@ enum SpectrumSelection: Equatable {
 
     var about: String {
         switch self {
+        case .peak:
+            return "The outline is the light today could bring: the sun at its highest, with a clear sky and the forecast's clear-sky UV. The coloured curve is what's reaching you now, on the same scale, so you can see how much of the day's potential you're getting. Low sun and cloud pull it down, UVB most of all."
         case .band(let band): return band.about
         case .vitaminD:
             return "Where your skin turns 7-dehydrocholesterol into vitamin D, most strongly around 295–300 nm. It's a tiny sliver of the sun's energy, but it's the part SUNniDAY counts."
         case .axis:
-            return "The scale rescales to the light arriving now. Heights are squashed so faint UV still shows, which is why the two lines aren't evenly spaced. If the curve sat flat on a line, the sun would be delivering that many W/m² in total."
+            return "The scale is set by today's peak, so the curve rises and falls through the day against a fixed outline. Heights are squashed so faint UV still shows, which is why the two lines aren't evenly spaced. If the curve sat flat on a line, the sun would be delivering that many W/m² in total."
         }
     }
 }
@@ -188,6 +213,8 @@ final class SpectrumMotion {
     }
 
     var curve: [Double] = []
+    /// Today's peak spectrum, drawn as the outline.
+    var outline: [Double] = []
     var scale: Double = 1
     var uvbShare: Double = 0
     var sparkles: [Sparkle] = []
@@ -195,21 +222,27 @@ final class SpectrumMotion {
     var frameSeconds: Double = 0
     private var lastDate: Date?
 
-    func advance(toward snap: SolarSpectrum.Snapshot, now: Date, reduceMotion: Bool) {
+    func advance(toward snap: SolarSpectrum.Snapshot, peak: SolarSpectrum.Snapshot, now: Date, reduceMotion: Bool) {
         let dt = lastDate.map { min(0.1, max(0, now.timeIntervalSince($0))) } ?? 0
         lastDate = now
         frameSeconds = dt
         let share = snap.total > 0 ? snap.bandWatts[0] / snap.total * 100 : 0
+        // Fixed to today's peak when it's known; the live curve can only top
+        // it on a day the forecast UV beats its own clear-sky figure.
+        let targetScale = max(peak.peak, snap.peak)
         if curve.count != snap.curve.count || reduceMotion {
             curve = snap.curve
-            if snap.sunUp { scale = snap.peak }
+            outline = peak.curve
+            if targetScale > 0 { scale = targetScale }
             uvbShare = share
             return
         }
         // About 7% a frame at 60 fps, whatever the actual frame rate.
         let k = 1 - exp(-dt * 4.2)
         for i in curve.indices { curve[i] += (snap.curve[i] - curve[i]) * k }
-        if snap.sunUp, snap.peak > 0 { scale += (snap.peak - scale) * k }
+        if outline.count != peak.curve.count { outline = peak.curve }
+        for i in outline.indices { outline[i] += (peak.curve[i] - outline[i]) * k }
+        if targetScale > 0 { scale += (targetScale - scale) * k }
         uvbShare += (share - uvbShare) * k
     }
 }
@@ -245,6 +278,11 @@ struct SpectrumLayout {
     var vitaminDTag: CGRect {
         let w = Self.width("vitamin D", Self.labelFont) + 12
         return CGRect(x: x(SolarSpectrum.Axis.position(of: 295)) + 1, y: top - 26, width: w, height: 17)
+    }
+
+    var peakLegend: CGRect {
+        let w = 18 + 5 + Self.width("today's peak", Self.labelFont)
+        return CGRect(x: plotRight - w, y: top - 26, width: w, height: 17)
     }
 
     var axisLabel: CGRect {
@@ -298,6 +336,7 @@ struct SpectrumLayout {
         let slop: CGFloat = 6
         if vitaminDTag.insetBy(dx: -slop, dy: -slop).contains(p) { return .vitaminD }
         if axisLabel.insetBy(dx: -slop, dy: -slop).contains(p) { return .axis }
+        if peakLegend.insetBy(dx: -slop, dy: -slop).contains(p) { return .peak }
         for (i, frame) in nameFrames.enumerated() where frame.insetBy(dx: -slop, dy: -slop).contains(p) {
             return .band(SolarSpectrum.Band(rawValue: i)!)
         }
@@ -319,6 +358,13 @@ private struct SpectrumRenderer {
 
     private static let uvbColor = Color(red: 240 / 255, green: 100 / 255, blue: 1)
     private static let selectedText = Color(red: 155 / 255, green: 47 / 255, blue: 181 / 255)
+
+    private static let line: Gradient = {
+        Gradient(stops: (0...80).map { i in
+            let x = Double(i) / 80
+            return .init(color: color(SolarSpectrum.Axis.wavelength(at: x)), location: x)
+        })
+    }()
 
     private static let fill: Gradient = {
         Gradient(stops: (0...80).map { i in
@@ -364,12 +410,17 @@ private struct SpectrumRenderer {
         let curve = motion.curve
         let n = curve.count
         guard n > 1 else { return }
+        let outline = motion.outline.count == n ? motion.outline : []
         func px(_ i: Int) -> CGFloat { layout.left + (CGFloat(i) + 0.5) / CGFloat(n) * layout.plotWidth }
+        // Today's peak, never below the live curve.
+        func oy(_ i: Int) -> CGFloat { y(max(outline[i], curve[i])) }
         func py(_ i: Int) -> CGFloat {
             let v = curve[i]
             guard !reduceMotion else { return y(v) }
             let ripple = sin(time * 1.3 + Double(i) * 0.07) + 0.6 * sin(time * 0.55 + Double(i) * 0.17)
-            return y(v) - height * 0.035 * CGFloat((max(0, v) / scale).squareRoot() * ripple)
+            let rippled = y(v) - height * 0.035 * CGFloat((max(0, v) / scale).squareRoot() * ripple)
+            // The shimmer stays under the day's outline.
+            return outline.isEmpty ? rippled : max(rippled, oy(i))
         }
         var area = Path(); area.move(to: CGPoint(x: layout.left, y: base))
         var edge = Path()
@@ -382,6 +433,34 @@ private struct SpectrumRenderer {
         context.fill(area, with: .linearGradient(Self.fill, startPoint: CGPoint(x: layout.left, y: 0),
                                                  endPoint: CGPoint(x: layout.plotRight, y: 0)))
         context.stroke(edge, with: .color(white.opacity(0.35)), lineWidth: 1)
+
+        // Today's peak as an outline, coloured along the spectrum.
+        if !outline.isEmpty, outline.contains(where: { $0 > 0 }) {
+            var peakLine = Path()
+            for i in 0..<n {
+                let p = CGPoint(x: px(i), y: oy(i))
+                if i == 0 { peakLine.move(to: p) } else { peakLine.addLine(to: p) }
+            }
+            let shading = GraphicsContext.Shading.linearGradient(Self.line, startPoint: CGPoint(x: layout.left, y: 0),
+                                                                 endPoint: CGPoint(x: layout.plotRight, y: 0))
+            let round = StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round)
+            context.stroke(peakLine, with: .color(.white.opacity(0.28)), style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+            context.stroke(peakLine, with: shading, style: round)
+
+            let legend = layout.peakLegend
+            let legendOn = selection == .peak
+            var sample = Path()
+            sample.move(to: CGPoint(x: legend.minX, y: legend.midY)); sample.addLine(to: CGPoint(x: legend.minX + 18, y: legend.midY))
+            context.stroke(sample, with: .linearGradient(Self.line, startPoint: CGPoint(x: legend.minX, y: 0),
+                                                         endPoint: CGPoint(x: legend.minX + 18, y: 0)),
+                           style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+            context.draw(Text("today's peak").font(.system(size: 11)).foregroundColor(legendOn ? white : white.opacity(0.78)),
+                         at: CGPoint(x: legend.maxX, y: legend.midY), anchor: .trailing)
+            if legendOn {
+                let w = SpectrumLayout.width("today's peak", SpectrumLayout.labelFont)
+                context.fill(Path(CGRect(x: legend.maxX - w, y: legend.maxY, width: w, height: 1)), with: .color(white))
+            }
+        }
 
         // UVB, the special one
         let uvbEnd = Int((SolarSpectrum.positions[1] * Double(n)).rounded())
