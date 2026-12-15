@@ -258,7 +258,7 @@ enum SpectrumSelection: Equatable {
         case .vitaminD:
             return "Where your skin turns 7-dehydrocholesterol into vitamin D, most strongly around 295–300 nm. It's a tiny sliver of the sun's energy, but it's the part SUNniDAY counts."
         case .axis:
-            return "The scale is set by today's peak, so the curve rises and falls through the day against a fixed outline. Heights are squashed so faint UV still shows, which is why the two lines aren't evenly spaced. If the curve sat flat on a line, the sun would be delivering that many W/m² in total."
+            return "The gold dashed line is today's peak spread evenly. If the curve sat flat at that height it would deliver the same energy, so its number is the day's peak in W/m², about 1,000 for full midday sun. The curve itself runs higher in some colours and lower in others, which is why its top reads above the gold figure. Heights are squashed so faint UV still shows, so the grey lines aren't evenly spaced, and the scale stays fixed to today's peak all day."
         }
     }
 }
@@ -491,6 +491,7 @@ private struct SpectrumRenderer {
     let stream: SparkStream?
 
     private static let uvbColor = Color(red: 240 / 255, green: 100 / 255, blue: 1)
+    private static let gold = Color(red: 1, green: 0.83, blue: 0.32)
     private static let selectedText = Color(red: 155 / 255, green: 47 / 255, blue: 181 / 255)
 
     private static func gradient(_ view: SpectrumView, opacity: Double) -> Gradient {
@@ -520,11 +521,17 @@ private struct SpectrumRenderer {
                          with: .color(.white.opacity(0.1)))
         }
 
-        // Scale lines
+        // Today's peak spread evenly: the height at which a flat curve would
+        // deliver the same total, so its value is the day's peak in W/m².
+        let peakAverage = track.outline.isEmpty ? 0 : track.outline.reduce(0, +) / Double(track.outline.count)
+        let goldY: CGFloat? = peakAverage > 0 ? y(peakAverage) : nil
+
+        // Scale lines, dropping any that would crowd the gold line's label
         let white = Color.white
-        if sunUp {
+        if sunUp || goldY != nil {
             for v in [Self.nice(scale * 0.85), Self.nice(scale * 0.2)] {
                 let ly = y(v)
+                if let goldY, abs(ly - goldY) < 16 { continue }
                 var line = Path(); line.move(to: CGPoint(x: layout.left, y: ly)); line.addLine(to: CGPoint(x: layout.plotRight, y: ly))
                 context.stroke(line, with: .color(white.opacity(0.3)), style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
                 context.draw(Text(Self.axisValue(v)).font(.system(size: 11)).foregroundColor(white.opacity(0.78)),
@@ -593,6 +600,15 @@ private struct SpectrumRenderer {
                 let w = SpectrumLayout.width("today's peak", SpectrumLayout.labelFont)
                 context.fill(Path(CGRect(x: legend.maxX - w, y: legend.maxY, width: w, height: 1)), with: .color(white))
             }
+        }
+
+        // The gold average line goes over the light so it reads everywhere.
+        if let goldY {
+            var gold = Path(); gold.move(to: CGPoint(x: layout.left, y: goldY)); gold.addLine(to: CGPoint(x: layout.plotRight, y: goldY))
+            context.stroke(gold, with: .color(.black.opacity(0.12)), style: StrokeStyle(lineWidth: 2.4, dash: [5, 4]))
+            context.stroke(gold, with: .color(Self.gold), style: StrokeStyle(lineWidth: 1.2, dash: [5, 4]))
+            context.draw(Text(Self.axisValue(peakAverage)).font(.system(size: 11, weight: .semibold)).foregroundColor(Self.gold),
+                         at: CGPoint(x: layout.left - 5, y: goldY), anchor: .trailing)
         }
 
         // UVB, the special one
@@ -694,6 +710,7 @@ private struct SpectrumRenderer {
     }
 
     private static func axisValue(_ v: Double) -> String {
+        if v >= 100 { return (Int((v / 10).rounded()) * 10).formatted() }
         if v >= 10 { return Int(v.rounded()).formatted() }
         if v >= 1 { return String(format: "%g", (v * 10).rounded() / 10) }
         return String(format: "%g", (v * 100).rounded() / 100)
