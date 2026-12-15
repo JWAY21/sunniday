@@ -443,8 +443,8 @@ private struct SpectrumRenderer {
             }
             let shading = GraphicsContext.Shading.linearGradient(Self.line, startPoint: CGPoint(x: layout.left, y: 0),
                                                                  endPoint: CGPoint(x: layout.plotRight, y: 0))
-            let round = StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round)
-            context.stroke(peakLine, with: .color(.white.opacity(0.28)), style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+            let round = StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round)
+            context.stroke(peakLine, with: .color(.white.opacity(0.28)), style: StrokeStyle(lineWidth: 3.6, lineCap: .round, lineJoin: .round))
             context.stroke(peakLine, with: shading, style: round)
 
             let legend = layout.peakLegend
