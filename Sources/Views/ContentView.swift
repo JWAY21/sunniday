@@ -47,6 +47,8 @@ struct ContentView: View {
     @State private var pendingSessionAmount: Double = 0
     @State private var lastUVUpdate: Date = UserDefaults.standard.object(forKey: "lastUVUpdate") as? Date ?? Date()
     @State private var timerCancellable: AnyCancellable?
+    @State private var sparkStream = SparkStream()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     
     private let timer = Timer.publish(every: 60, on: .main, in: .common)
     
@@ -136,8 +138,21 @@ struct ContentView: View {
                             if vitaminDCalculator.isInSun {
                                 SpectrumCard(elevation: vitaminDCalculator.solarElevationDegrees(at: Date()),
                                              cloudPercent: uvService.currentCloudCover,
-                                             uvIndex: uvService.currentUV)
+                                             uvIndex: uvService.currentUV,
+                                             vitaminDRate: vitaminDCalculator.currentVitaminDRate,
+                                             sparkStream: sparkStream)
                                     .transition(.opacity)
+                            }
+                        }
+                        // Sparkles fly from the spectrum card to the session
+                        // total over everything in between.
+                        .overlayPreferenceValue(SparkAnchorsKey.self) { anchors in
+                            GeometryReader { proxy in
+                                if vitaminDCalculator.isInSun, !reduceMotion {
+                                    SparkFlightOverlay(stream: sparkStream,
+                                                       source: anchors.source.map { proxy[$0] },
+                                                       target: anchors.target.map { proxy[$0] })
+                                }
                             }
                         }
                         .padding(.horizontal, 20)
@@ -902,6 +917,7 @@ struct ContentView: View {
                             .foregroundColor(.white)
                             .monospacedDigit()
                             .frame(minWidth: 80, alignment: .trailing)
+                            .anchorPreference(key: SparkAnchorsKey.self, value: .bounds) { SparkAnchors(target: $0) }
 
                         Text(unitLabel)
                             .font(.system(size: 14, weight: .medium))

@@ -8,6 +8,11 @@ struct SpectrumCard: View {
     let elevation: Double?
     let cloudPercent: Double
     let uvIndex: Double
+    /// Session vitamin D rate in IU per hour; sets how many sparkles rise.
+    var vitaminDRate: Double = 0
+    /// When given, sparkles are handed off to fly to the session total
+    /// instead of rising inside the card.
+    var sparkStream: SparkStream? = nil
 
     @State private var selection: SpectrumSelection?
     @State private var motion = SpectrumMotion()
@@ -33,11 +38,14 @@ struct SpectrumCard: View {
                     motion.advance(toward: snap, now: timeline.date, reduceMotion: reduceMotion)
                     SpectrumRenderer(motion: motion, selection: selection, sunUp: snap.sunUp,
                                      time: timeline.date.timeIntervalSinceReferenceDate,
-                                     reduceMotion: reduceMotion)
+                                     reduceMotion: reduceMotion,
+                                     sparksPerSecond: SparkStream.perSecond(iuPerHour: vitaminDRate),
+                                     stream: sparkStream)
                         .draw(in: &context, size: size)
                 }
             }
             .frame(height: 250)
+            .anchorPreference(key: SparkAnchorsKey.self, value: .bounds) { SparkAnchors(source: $0) }
             .contentShape(Rectangle())
             .onTapGesture { location in
                 let hit = SpectrumLayout(size: motion.lastSize).hit(location)
@@ -306,6 +314,8 @@ private struct SpectrumRenderer {
     let sunUp: Bool
     let time: Double
     let reduceMotion: Bool
+    let sparksPerSecond: Double
+    let stream: SparkStream?
 
     private static let uvbColor = Color(red: 240 / 255, green: 100 / 255, blue: 1)
     private static let selectedText = Color(red: 155 / 255, green: 47 / 255, blue: 181 / 255)
@@ -399,15 +409,20 @@ private struct SpectrumRenderer {
         axes.addLine(to: CGPoint(x: layout.plotRight, y: base))
         context.stroke(axes, with: .color(white.opacity(0.5)), lineWidth: 1)
 
-        // Sparkles rise from the UVB while there's UVB to speak of.
+        // Sparkles rise from the UVB as fast as vitamin D is being made. With
+        // a stream they fly off to the session total; otherwise they rise here.
         if !reduceMotion {
             let dt = motion.frameSeconds
-            let rate = (max(0, motion.uvbShare) / 0.25).squareRoot() * 0.35 * dt * 60
-            if sunUp, Double.random(in: 0..<1) < rate, uvbEnd > 4 {
+            if sunUp, uvbEnd > 4, Double.random(in: 0..<1) < sparksPerSecond * dt {
                 let i = Int.random(in: 2..<max(3, Int(Double(uvbEnd) * 0.9)))
                 if curve[i] / scale > 0.0005 {
-                    motion.sparkles.append(.init(x: px(i), y: py(i) - 2, speed: .random(in: 0.35...0.75),
-                                                 size: .random(in: 1.2...2.6), age: 0, life: .random(in: 1.4...2.4)))
+                    let p = CGPoint(x: px(i), y: py(i) - 2)
+                    if let stream {
+                        stream.pending.append(p)
+                    } else {
+                        motion.sparkles.append(.init(x: p.x, y: p.y, speed: .random(in: 0.35...0.75),
+                                                     size: .random(in: 1.2...2.6), age: 0, life: .random(in: 1.4...2.4)))
+                    }
                 }
             }
             motion.sparkles = motion.sparkles.compactMap { s in
