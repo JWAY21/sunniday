@@ -3,6 +3,9 @@ import SwiftData
 
 @main
 struct SundayApp: App {
+    /// Only for orientation: the app stays portrait except for the
+    /// full-screen spectrum, which asks for landscape.
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var locationManager = LocationManager()
     @StateObject private var healthManager = HealthManager()
     @StateObject private var uvService = UVService()

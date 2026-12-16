@@ -35,8 +35,12 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSApplicationCategoryType: public.app-category.healthcare-fitness
         UILaunchStoryboardName: LaunchScreen
-        UISupportedInterfaceOrientations: 
+        # Landscape is only unlocked while the full-screen spectrum is showing
+        # (see OrientationLock); everything else stays portrait.
+        UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         UIRequiresFullScreen: true
         NSLocationWhenInUseUsageDescription: "SUNniDAY needs your location to determine UV levels at your current position"
         # No NSLocationAlwaysAndWhenInUseUsageDescription: the app only ever

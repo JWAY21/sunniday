@@ -66,23 +66,34 @@ enum SolarSpectrum {
         }
     }
 
-    /// Band edges in nm, and where each sits across the chart (0...1). UV is
-    /// given far more room than its share of wavelengths so it shows at all.
+    /// Band edges in nm.
     static let edges: [Double] = [290, 315, 400, 700, 1400, 4000]
-    static let positions: [Double] = [0, 0.12, 0.27, 0.52, 0.73, 1]
+    /// Share of chart width each band gets on the stretched axis. UV is given
+    /// far more room than its share of wavelengths so it shows at all.
+    static let stretchWeights: [Double] = [0.12, 0.15, 0.25, 0.21, 0.27]
     static let vitaminDWindow: ClosedRange<Double> = 295...315
-    /// The UV close-up: all of UVB and the start of UVA, on a linear axis.
-    static let ultravioletRange: ClosedRange<Double> = 290...340
-    /// The whole chart on an even wavelength axis, for the linear view.
-    static let fullRange: ClosedRange<Double> = 290...4000
 
-    // MARK: Chart axis
+    // MARK: Stretched axis
 
-    /// Maps chart position to wavelength through a monotone cubic, so the
-    /// stretch changes smoothly across band edges. A piecewise-linear map
-    /// made the energy-per-width curve jump at every edge.
-    enum Axis {
-        private static let tangents: [Double] = {
+    /// Maps chart position to wavelength through a monotone cubic over the
+    /// band edges up to `upper`, so the stretch changes smoothly across
+    /// edges. A piecewise-linear map made the curve jump at every edge.
+    final class StretchMap {
+        let edges: [Double]
+        let positions: [Double]
+        private let tangents: [Double]
+
+        static let card = StretchMap(upTo: 1400)
+        static let wide = StretchMap(upTo: 4000)
+        static func upTo(_ upper: Double) -> StretchMap { upper > 1400 ? wide : card }
+
+        private init(upTo upper: Double) {
+            let edges = SolarSpectrum.edges.filter { $0 <= upper }
+            let weights = Array(SolarSpectrum.stretchWeights.prefix(edges.count - 1))
+            let sum = weights.reduce(0, +)
+            var positions = [0.0]
+            for w in weights { positions.append(positions.last! + w / sum) }
+            positions[positions.count - 1] = 1
             let n = edges.count - 1
             var d = [Double](), m = [Double](repeating: 0, count: n + 1)
             for k in 0..<n { d.append((edges[k + 1] - edges[k]) / (positions[k + 1] - positions[k])) }
@@ -92,15 +103,15 @@ enum SolarSpectrum {
                 let a = m[k] / d[k], b = m[k + 1] / d[k], s = a * a + b * b
                 if s > 9 { let q = 3 / s.squareRoot(); m[k] = q * a * d[k]; m[k + 1] = q * b * d[k] }
             }
-            return m
-        }()
+            self.edges = edges; self.positions = positions; self.tangents = m
+        }
 
-        private static func segment(_ x: Double) -> Int {
+        private func segment(_ x: Double) -> Int {
             for k in 0..<(edges.count - 1) where x <= positions[k + 1] { return k }
             return edges.count - 2
         }
 
-        static func wavelength(at x: Double) -> Double {
+        func wavelength(at x: Double) -> Double {
             let k = segment(x), h = positions[k + 1] - positions[k]
             let t = (x - positions[k]) / h, t2 = t * t, t3 = t2 * t
             return (2 * t3 - 3 * t2 + 1) * edges[k] + (t3 - 2 * t2 + t) * h * tangents[k]
@@ -108,18 +119,19 @@ enum SolarSpectrum {
         }
 
         /// nm per unit of chart width at `x`.
-        static func stretch(at x: Double) -> Double {
+        func stretch(at x: Double) -> Double {
             let k = segment(x), h = positions[k + 1] - positions[k]
             let t = (x - positions[k]) / h, t2 = t * t
             return ((6 * t2 - 6 * t) * edges[k] + (3 * t2 - 4 * t + 1) * h * tangents[k]
                 + (-6 * t2 + 6 * t) * edges[k + 1] + (3 * t2 - 2 * t) * h * tangents[k + 1]) / h
         }
 
-        static func position(of wavelength: Double) -> Double {
+        func position(of wavelength: Double) -> Double {
+            if let i = edges.firstIndex(of: wavelength) { return positions[i] }
             var lo = 0.0, hi = 1.0
             for _ in 0..<40 {
                 let mid = (lo + hi) / 2
-                if Axis.wavelength(at: mid) < wavelength { lo = mid } else { hi = mid }
+                if self.wavelength(at: mid) < wavelength { lo = mid } else { hi = mid }
             }
             return (lo + hi) / 2
         }
@@ -195,94 +207,66 @@ enum SolarSpectrum {
         return min(6, max(0, (uvIndex - fromUVA) / fromUVB))
     }
 
+    // MARK: Sky
+
+    /// The conditions a spectrum is drawn for, settled once so every curve
+    /// and total uses the same UVB scaling.
+    struct Sky: Hashable {
+        let elevation: Double
+        let cloud: Double
+        let uvbScale: Double
+
+        func irradiance(_ l: Double) -> Double {
+            max(0, SolarSpectrum.irradiance(l, elevation: elevation, cloud: cloud, uvbScale: uvbScale))
+        }
+    }
+
+    /// Nil when the sun is down.
+    static func sky(elevation: Double?, cloudPercent: Double, uvIndex: Double?) -> Sky? {
+        guard let elevation, elevation > 0.5 else { return nil }
+        let cloud = min(1, max(0, cloudPercent / 100))
+        return Sky(elevation: elevation, cloud: cloud,
+                   uvbScale: uvbScale(elevation: elevation, cloud: cloud, uvIndex: uvIndex))
+    }
+
+    /// Energy per unit of chart width (W/m² if the whole chart were at that
+    /// height), sampled evenly across the chart. Its mean is the W/m² in the
+    /// range the chart covers, whatever the axis.
+    static func curve(samples n: Int, sky: Sky?, wavelength: (Double) -> Double,
+                      stretch: (Double) -> Double) -> [Double] {
+        guard let sky else { return Array(repeating: 0, count: n) }
+        return (0..<n).map { i in
+            let x = (Double(i) + 0.5) / Double(n)
+            return sky.irradiance(wavelength(x)) * stretch(x)
+        }
+    }
+
     // MARK: Snapshot
 
     struct Snapshot: Equatable {
-        static let samples = 240
-        static let linearSamples = 400
-
-        /// Energy per unit of chart width (W/m² if the whole chart were at
-        /// that height), lightly smoothed. Its area per band is the band's
-        /// share of the total.
-        var curve: [Double]
-        var peak: Double
-        /// The same, across `ultravioletRange` on a linear axis.
-        var uvCurve: [Double]
-        var uvPeak: Double
-        /// The same, across `fullRange` on a linear axis.
-        var linearCurve: [Double]
-        var linearPeak: Double
-        /// The same, across `fullRange` on a logarithmic axis.
-        var logCurve: [Double]
-        var logPeak: Double
         var bandWatts: [Double]
         var vitaminDWatts: Double
         var total: Double
         var sunUp: Bool
 
-        static let dark = Snapshot(curve: Array(repeating: 0, count: samples), peak: 0,
-                                   uvCurve: Array(repeating: 0, count: samples), uvPeak: 0,
-                                   linearCurve: Array(repeating: 0, count: linearSamples), linearPeak: 0,
-                                   logCurve: Array(repeating: 0, count: linearSamples), logPeak: 0,
-                                   bandWatts: Array(repeating: 0, count: Band.allCases.count),
+        static let dark = Snapshot(bandWatts: Array(repeating: 0, count: Band.allCases.count),
                                    vitaminDWatts: 0, total: 0, sunUp: false)
     }
 
-    static func snapshot(elevation: Double?, cloudPercent: Double, uvIndex: Double?) -> Snapshot {
-        guard let elevation, elevation > 0.5 else { return .dark }
-        let cloud = min(1, max(0, cloudPercent / 100))
-        let scale = uvbScale(elevation: elevation, cloud: cloud, uvIndex: uvIndex)
-        let n = Snapshot.samples
-
-        var energy = [Double](repeating: 0, count: n)
-        for i in 0..<n {
-            let x = (Double(i) + 0.5) / Double(n)
-            energy[i] = max(0, irradiance(Axis.wavelength(at: x), elevation: elevation, cloud: cloud, uvbScale: scale))
-                * Axis.stretch(at: x)
-        }
-        let kernel = [0.06, 0.12, 0.18, 0.28, 0.18, 0.12, 0.06]
-        var curve = [Double](repeating: 0, count: n)
-        for i in 0..<n {
-            var sum = 0.0
-            for (j, k) in kernel.enumerated() { sum += k * energy[min(n - 1, max(0, i + j - 3))] }
-            curve[i] = sum
-        }
-
-        let uv = ultravioletRange, uvWidth = uv.upperBound - uv.lowerBound
-        let uvCurve = (0..<n).map { i in
-            max(0, irradiance(uv.lowerBound + (Double(i) + 0.5) / Double(n) * uvWidth,
-                              elevation: elevation, cloud: cloud, uvbScale: scale)) * uvWidth
-        }
-
-        let full = fullRange, fullWidth = full.upperBound - full.lowerBound, ln = Snapshot.linearSamples
-        let linearCurve = (0..<ln).map { i in
-            max(0, irradiance(full.lowerBound + (Double(i) + 0.5) / Double(ln) * fullWidth,
-                              elevation: elevation, cloud: cloud, uvbScale: scale)) * fullWidth
-        }
-
-        // On a log axis each unit of chart width spans λ·ln(range) nm.
-        let logSpan = log(full.upperBound / full.lowerBound)
-        let logCurve = (0..<ln).map { i in
-            let l = full.lowerBound * exp((Double(i) + 0.5) / Double(ln) * logSpan)
-            return max(0, irradiance(l, elevation: elevation, cloud: cloud, uvbScale: scale)) * l * logSpan
-        }
-
+    static func snapshot(sky: Sky?) -> Snapshot {
+        guard let sky else { return .dark }
         var bands = [Double](repeating: 0, count: Band.allCases.count)
         var vitaminD = 0.0
         var l = 290.0
         while l < 4000 {
             let step: Double = l < 400 ? 1 : (l < 1400 ? 2 : 5)
-            let w = irradiance(l + step / 2, elevation: elevation, cloud: cloud, uvbScale: scale) * step
+            let w = sky.irradiance(l + step / 2) * step
             let band = edges.lastIndex(where: { $0 <= l }).map { min($0, bands.count - 1) } ?? 0
             bands[band] += w
             if vitaminDWindow.contains(l + step / 2) { vitaminD += w }
             l += step
         }
         let total = bands.reduce(0, +)
-        return Snapshot(curve: curve, peak: curve.max() ?? 0,
-                        uvCurve: uvCurve, uvPeak: uvCurve.max() ?? 0,
-                        linearCurve: linearCurve, linearPeak: linearCurve.max() ?? 0,
-                        logCurve: logCurve, logPeak: logCurve.max() ?? 0, bandWatts: bands,
-                        vitaminDWatts: vitaminD, total: total, sunUp: total > 0)
+        return Snapshot(bandWatts: bands, vitaminDWatts: vitaminD, total: total, sunUp: total > 0)
     }
 }
