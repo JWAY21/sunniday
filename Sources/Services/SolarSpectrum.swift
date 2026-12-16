@@ -73,6 +73,8 @@ enum SolarSpectrum {
     static let vitaminDWindow: ClosedRange<Double> = 295...315
     /// The UV close-up: all of UVB and the start of UVA, on a linear axis.
     static let ultravioletRange: ClosedRange<Double> = 290...340
+    /// The whole chart on an even wavelength axis, for the linear view.
+    static let fullRange: ClosedRange<Double> = 290...4000
 
     // MARK: Chart axis
 
@@ -197,6 +199,7 @@ enum SolarSpectrum {
 
     struct Snapshot: Equatable {
         static let samples = 240
+        static let linearSamples = 400
 
         /// Energy per unit of chart width (W/m² if the whole chart were at
         /// that height), lightly smoothed. Its area per band is the band's
@@ -206,6 +209,9 @@ enum SolarSpectrum {
         /// The same, across `ultravioletRange` on a linear axis.
         var uvCurve: [Double]
         var uvPeak: Double
+        /// The same, across `fullRange` on a linear axis.
+        var linearCurve: [Double]
+        var linearPeak: Double
         var bandWatts: [Double]
         var vitaminDWatts: Double
         var total: Double
@@ -213,6 +219,7 @@ enum SolarSpectrum {
 
         static let dark = Snapshot(curve: Array(repeating: 0, count: samples), peak: 0,
                                    uvCurve: Array(repeating: 0, count: samples), uvPeak: 0,
+                                   linearCurve: Array(repeating: 0, count: linearSamples), linearPeak: 0,
                                    bandWatts: Array(repeating: 0, count: Band.allCases.count),
                                    vitaminDWatts: 0, total: 0, sunUp: false)
     }
@@ -243,6 +250,12 @@ enum SolarSpectrum {
                               elevation: elevation, cloud: cloud, uvbScale: scale)) * uvWidth
         }
 
+        let full = fullRange, fullWidth = full.upperBound - full.lowerBound, ln = Snapshot.linearSamples
+        let linearCurve = (0..<ln).map { i in
+            max(0, irradiance(full.lowerBound + (Double(i) + 0.5) / Double(ln) * fullWidth,
+                              elevation: elevation, cloud: cloud, uvbScale: scale)) * fullWidth
+        }
+
         var bands = [Double](repeating: 0, count: Band.allCases.count)
         var vitaminD = 0.0
         var l = 290.0
@@ -256,7 +269,8 @@ enum SolarSpectrum {
         }
         let total = bands.reduce(0, +)
         return Snapshot(curve: curve, peak: curve.max() ?? 0,
-                        uvCurve: uvCurve, uvPeak: uvCurve.max() ?? 0, bandWatts: bands,
+                        uvCurve: uvCurve, uvPeak: uvCurve.max() ?? 0,
+                        linearCurve: linearCurve, linearPeak: linearCurve.max() ?? 0, bandWatts: bands,
                         vitaminDWatts: vitaminD, total: total, sunUp: total > 0)
     }
 }

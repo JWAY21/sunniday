@@ -21,7 +21,8 @@ struct SpectrumCard: View {
 
     @State private var selection: SpectrumSelection?
     @AppStorage("spectrumUVCloseUp") private var uvCloseUp = false
-    private var view: SpectrumView { uvCloseUp ? .ultraviolet : .full }
+    @AppStorage("spectrumLinearAxis") private var linearAxis = false
+    private var view: SpectrumView { uvCloseUp ? .ultraviolet : (linearAxis ? .linear : .full) }
     @State private var motion = SpectrumMotion()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -43,8 +44,11 @@ struct SpectrumCard: View {
                 .font(.system(size: 12, weight: .medium))
                 .foregroundColor(.white.opacity(0.85))
 
-            viewToggle
-                .padding(.top, 4)
+            HStack(spacing: 8) {
+                viewToggle
+                axisChip
+            }
+            .padding(.top, 4)
 
             ZStack {
                 chart(snap, peak, view)
@@ -58,7 +62,7 @@ struct SpectrumCard: View {
                 DragGesture(minimumDistance: 24).onEnded { drag in
                     let dx = drag.translation.width, dy = drag.translation.height
                     guard abs(dx) > 50, abs(dx) > abs(dy) * 1.5 else { return }
-                    show(dx < 0 ? .ultraviolet : .full)
+                    show(closeUp: dx < 0)
                 }
             )
             .onTapGesture { location in
@@ -74,8 +78,13 @@ struct SpectrumCard: View {
             .accessibilityLabel("Light reaching you")
             .accessibilityValue(accessibilitySummary(snap))
             .accessibilityActions {
-                Button(view == .full ? "Show the UV close-up" : "Show the full spectrum") {
-                    show(view == .full ? .ultraviolet : .full)
+                Button(uvCloseUp ? "Show the full spectrum" : "Show the UV close-up") {
+                    show(closeUp: !uvCloseUp)
+                }
+                if !uvCloseUp {
+                    Button(linearAxis ? "Use the stretched wavelength axis" : "Use an even wavelength axis") {
+                        setLinear(!linearAxis)
+                    }
                 }
                 ForEach(view.bands) { band in
                     Button("About \(band.title)") { selection = .band(band) }
@@ -113,9 +122,10 @@ struct SpectrumCard: View {
 
     private var viewToggle: some View {
         HStack(spacing: 0) {
-            ForEach([SpectrumView.full, .ultraviolet], id: \.self) { option in
-                let on = view == option
-                Button { show(option) } label: {
+            ForEach([false, true], id: \.self) { closeUp in
+                let on = uvCloseUp == closeUp
+                let option: SpectrumView = closeUp ? .ultraviolet : .full
+                Button { show(closeUp: closeUp) } label: {
                     Text(option.title)
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(on ? .white : .white.opacity(0.6))
@@ -132,13 +142,46 @@ struct SpectrumCard: View {
         .background(Capsule().fill(Color.black.opacity(0.15)))
     }
 
-    private func show(_ option: SpectrumView) {
-        guard option != view else { return }
-        UISelectionFeedbackGenerator().selectionChanged()
-        withAnimation(.easeInOut(duration: 0.3)) {
-            uvCloseUp = option == .ultraviolet
-            if case .band(let band) = selection, !option.bands.contains(band) { selection = nil }
+    /// Even or stretched wavelengths for the full spectrum. The UV close-up
+    /// is always even, so the chip rests there.
+    private var axisChip: some View {
+        let on = linearAxis && !uvCloseUp
+        return Button { setLinear(!linearAxis) } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "arrow.left.and.right")
+                    .font(.system(size: 9, weight: .bold))
+                Text("Linear")
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .foregroundColor(on ? .white : .white.opacity(0.6))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(Color.white.opacity(on ? 0.25 : 0)))
+            .overlay(Capsule().stroke(Color.white.opacity(on ? 0 : 0.25), lineWidth: 1))
+            .padding(2)
+            .contentShape(Capsule())
         }
+        .buttonStyle(.plain)
+        .disabled(uvCloseUp)
+        .opacity(uvCloseUp ? 0.35 : 1)
+        .accessibilityLabel("Even wavelength axis")
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private func show(closeUp: Bool) {
+        guard closeUp != uvCloseUp else { return }
+        UISelectionFeedbackGenerator().selectionChanged()
+        let next: SpectrumView = closeUp ? .ultraviolet : (linearAxis ? .linear : .full)
+        withAnimation(.easeInOut(duration: 0.3)) {
+            uvCloseUp = closeUp
+            if case .band(let band) = selection, !next.bands.contains(band) { selection = nil }
+        }
+    }
+
+    private func setLinear(_ linear: Bool) {
+        guard !uvCloseUp, linear != linearAxis else { return }
+        UISelectionFeedbackGenerator().selectionChanged()
+        withAnimation(.easeInOut(duration: 0.3)) { linearAxis = linear }
     }
 
     // MARK: Info panel
@@ -198,9 +241,9 @@ struct SpectrumCard: View {
         case .average:
             // Spread evenly, a curve's height is its total across the chart.
             func mean(_ c: [Double]) -> Double { c.isEmpty ? 0 : c.reduce(0, +) / Double(c.count) }
-            let now = view == .full ? snap.total : mean(snap.uvCurve)
-            let best = max(view == .full ? peak.total : mean(peak.uvCurve), now)
-            let range = view == .full ? "" : " across 290–340 nm"
+            let now = view != .ultraviolet ? snap.total : mean(snap.uvCurve)
+            let best = max(view != .ultraviolet ? peak.total : mean(peak.uvCurve), now)
+            let range = view != .ultraviolet ? "" : " across 290–340 nm"
             guard best > 0 else { return "Right now: about \(Self.watts(now)) W/m²\(range)." }
             return "Right now: about \(Self.watts(now)) W/m²\(range), \(Int((now / best * 100).rounded()))% of today's peak."
         case .peak:
@@ -291,37 +334,42 @@ enum SpectrumSelection: Equatable {
 /// The two ways the chart can be drawn: the whole spectrum on a stretched
 /// axis, or a linear close-up of UVB and the start of UVA.
 enum SpectrumView: Hashable {
-    case full, ultraviolet
+    case full, ultraviolet, linear
 
-    var title: String { self == .full ? "Full spectrum" : "UV close-up" }
+    var title: String { self == .ultraviolet ? "UV close-up" : "Full spectrum" }
+
+    private static func even(_ l: Double, in r: ClosedRange<Double>) -> Double {
+        (l - r.lowerBound) / (r.upperBound - r.lowerBound)
+    }
 
     func position(of l: Double) -> Double {
         switch self {
         case .full:
             if let i = SolarSpectrum.edges.firstIndex(of: l) { return SolarSpectrum.positions[i] }
             return SolarSpectrum.Axis.position(of: l)
-        case .ultraviolet:
-            let r = SolarSpectrum.ultravioletRange
-            return (l - r.lowerBound) / (r.upperBound - r.lowerBound)
+        case .ultraviolet: return Self.even(l, in: SolarSpectrum.ultravioletRange)
+        case .linear: return Self.even(l, in: SolarSpectrum.fullRange)
         }
     }
 
     func wavelength(at x: Double) -> Double {
         switch self {
         case .full: return SolarSpectrum.Axis.wavelength(at: x)
-        case .ultraviolet:
-            let r = SolarSpectrum.ultravioletRange
+        case .ultraviolet, .linear:
+            let r = self == .linear ? SolarSpectrum.fullRange : SolarSpectrum.ultravioletRange
             return r.lowerBound + x * (r.upperBound - r.lowerBound)
         }
     }
 
-    var bands: [SolarSpectrum.Band] { self == .full ? SolarSpectrum.Band.allCases : [.uvb, .uva] }
+    var bands: [SolarSpectrum.Band] { self == .ultraviolet ? [.uvb, .uva] : SolarSpectrum.Band.allCases }
 
     /// Where a band sits across the chart, clipped to what this view shows.
     func span(_ band: SolarSpectrum.Band) -> ClosedRange<Double>? {
         switch self {
         case .full:
             return SolarSpectrum.positions[band.rawValue]...SolarSpectrum.positions[band.rawValue + 1]
+        case .linear:
+            return position(of: band.lower)...position(of: band.upper)
         case .ultraviolet:
             let r = SolarSpectrum.ultravioletRange
             let lo = max(band.lower, r.lowerBound), hi = min(band.upper, r.upperBound)
@@ -335,6 +383,7 @@ enum SpectrumView: Hashable {
         switch self {
         case .full: return Array(SolarSpectrum.positions.dropFirst().dropLast())
         case .ultraviolet: return [position(of: 315)]
+        case .linear: return SolarSpectrum.edges.dropFirst().dropLast().map { position(of: $0) }
         }
     }
 
@@ -343,6 +392,7 @@ enum SpectrumView: Hashable {
         switch self {
         case .full: return [700, 1400, 400, 4000, 290, 315]
         case .ultraviolet: return [290, 300, 310, 320, 330, 340]
+        case .linear: return [1000, 2000, 3000, 4000, 500, 1500, 2500, 3500, 290]
         }
     }
 }
@@ -378,7 +428,14 @@ final class SpectrumMotion {
 
     var full = Track()
     var ultraviolet = Track()
-    func track(_ view: SpectrumView) -> Track { view == .full ? full : ultraviolet }
+    var linear = Track()
+    func track(_ view: SpectrumView) -> Track {
+        switch view {
+        case .full: return full
+        case .ultraviolet: return ultraviolet
+        case .linear: return linear
+        }
+    }
     var uvbShare: Double = 0
     var sparkles: [Sparkle] = []
     var lastSize: CGSize = .zero
@@ -398,6 +455,7 @@ final class SpectrumMotion {
         let k: Double? = reduceMotion || dt == 0 ? nil : 1 - exp(-dt * 4.2)
         full.ease(curve: snap.curve, outline: peak.curve, scale: max(peak.peak, snap.peak), k: k)
         ultraviolet.ease(curve: snap.uvCurve, outline: peak.uvCurve, scale: max(peak.uvPeak, snap.uvPeak), k: k)
+        linear.ease(curve: snap.linearCurve, outline: peak.linearCurve, scale: max(peak.linearPeak, snap.linearPeak), k: k)
         uvbShare = k.map { uvbShare + (share - uvbShare) * $0 } ?? share
     }
 }
@@ -529,8 +587,14 @@ private struct SpectrumRenderer {
     private static let fullFill = gradient(.full, opacity: 0.75)
     private static let uvLine = gradient(.ultraviolet, opacity: 1)
     private static let uvFill = gradient(.ultraviolet, opacity: 0.75)
-    private var line: Gradient { view == .full ? Self.fullLine : Self.uvLine }
-    private var fill: Gradient { view == .full ? Self.fullFill : Self.uvFill }
+    private static let linearLine = gradient(.linear, opacity: 1)
+    private static let linearFill = gradient(.linear, opacity: 0.75)
+    private var line: Gradient {
+        switch view { case .full: Self.fullLine; case .ultraviolet: Self.uvLine; case .linear: Self.linearLine }
+    }
+    private var fill: Gradient {
+        switch view { case .full: Self.fullFill; case .ultraviolet: Self.uvFill; case .linear: Self.linearFill }
+    }
 
     func draw(in context: inout GraphicsContext, size: CGSize) {
         motion.lastSize = size
@@ -675,8 +739,12 @@ private struct SpectrumRenderer {
         // a stream they fly off to the session total; otherwise they rise here.
         if !reduceMotion {
             let dt = motion.frameSeconds
-            if sunUp, uvbEnd > 4, Double.random(in: 0..<1) < sparksPerSecond * dt {
-                let i = Int.random(in: 2..<max(3, Int(Double(uvbEnd) * 0.9)))
+            // Born where vitamin D is made, 297–313 nm, however wide the
+            // UVB is drawn: a thin sliver on the even axis, half the close-up.
+            let spawnLo = min(n - 1, Int(view.position(of: 297) * Double(n)))
+            let spawnHi = min(n - 1, max(spawnLo, Int(view.position(of: 313) * Double(n))))
+            if sunUp, Double.random(in: 0..<1) < sparksPerSecond * dt {
+                let i = Int.random(in: spawnLo...spawnHi)
                 if curve[i] / scale > 0.0005 {
                     let p = CGPoint(x: px(i), y: py(i) - 2)
                     if let stream {
