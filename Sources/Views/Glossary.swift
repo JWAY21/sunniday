@@ -169,9 +169,7 @@ private struct GlossaryDefinitionSheet: View {
 
     var body: some View {
         ZStack {
-            LinearGradient(colors: [Color(hex: "6d7fc9"), Color(hex: "a9a3e0")],
-                           startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
+            SkyBackground(startPoint: .top, endPoint: .bottom)
 
             VStack(alignment: .leading, spacing: 12) {
                 // Pinned header

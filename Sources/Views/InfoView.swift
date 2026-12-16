@@ -67,13 +67,11 @@ struct InfoView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                LinearGradient(colors: [Color(hex: "7f92d6"), Color(hex: "a9a3e0")],
-                               startPoint: .top, endPoint: .bottom)
-                    .ignoresSafeArea()
+                SkyBackground(startPoint: .top, endPoint: .bottom)
 
                 VStack(spacing: 0) {
                     TabStrip(selection: $tab)
-                        .background(Color(hex: "7f92d6"))
+                        .background(SkyGradient.colors()[0])
 
                     ScrollViewReader { proxy in
                         ScrollView {
@@ -95,7 +93,7 @@ struct InfoView: View {
             }
             .navigationTitle("Learn")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Color(hex: "7f92d6"), for: .navigationBar)
+            .toolbarBackground(SkyGradient.colors()[0], for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {

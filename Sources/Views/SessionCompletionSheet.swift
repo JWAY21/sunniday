@@ -73,12 +73,7 @@ struct SessionCompletionSheet: View {
     var body: some View {
         NavigationView {
             ZStack {
-                LinearGradient(
-                    colors: [Color(hex: "7f92d6"), Color(hex: "a9a3e0")],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                .ignoresSafeArea()
+                SkyBackground()
 
                 VStack(spacing: 0) {
                   ScrollView {

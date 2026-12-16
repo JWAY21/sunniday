@@ -76,12 +76,7 @@ struct ManualExposureSheet: View {
         NavigationView {
             ZStack {
                 // Gradient background to match SessionCompletionSheet
-                LinearGradient(
-                    colors: [Color(hex: "7f92d6"), Color(hex: "a9a3e0")],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                .ignoresSafeArea()
+                SkyBackground()
                 
                 VStack(spacing: 0) {
                 ScrollView {
