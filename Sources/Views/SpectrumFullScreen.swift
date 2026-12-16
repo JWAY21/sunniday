@@ -19,6 +19,8 @@ struct SpectrumFullScreen: View {
     @State private var motion = SpectrumMotion()
     @State private var cache = CurveCache()
     @State private var hintVisible = true
+    /// The "pinch to zoom" card shown for a few seconds on opening.
+    @State private var pinchToast = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Enough samples that a deep zoom still has a smooth curve.
@@ -56,11 +58,20 @@ struct SpectrumFullScreen: View {
                         .simultaneousGesture(pan(geo.size))
                         .onTapGesture(count: 2) { resetZoom() }
                         .onTapGesture { location in
+                            dismissPinchToast()
                             let hit: SpectrumSelection? = motion.goldLabel?.insetBy(dx: -8, dy: -8).contains(location) == true
                                 ? .average : Self.layout(geo.size, axis, window).hit(location)
                             UISelectionFeedbackGenerator().selectionChanged()
                             withAnimation(.easeInOut(duration: 0.2)) {
                                 selection = hit == nil || selection == hit ? nil : hit
+                            }
+                        }
+                        .overlay {
+                            if pinchToast {
+                                PinchHint()
+                                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
                             }
                         }
                         .overlay(alignment: .topTrailing) {
@@ -106,6 +117,13 @@ struct SpectrumFullScreen: View {
             window = Self.clamp(lower: a, width: max(b - a, Self.minWidth(new)))
         }
         .onDisappear { OrientationLock.set(.portrait) }
+        .task {
+            // Wait for the rotation to settle, show the card, then let it go.
+            try? await Task.sleep(for: .milliseconds(450))
+            withAnimation(.spring(duration: 0.4)) { pinchToast = true }
+            try? await Task.sleep(for: .seconds(3.2))
+            dismissPinchToast()
+        }
     }
 
     // MARK: Pieces
@@ -185,6 +203,7 @@ struct SpectrumFullScreen: View {
                     pinchStart = start
                     dragStart = nil
                     withAnimation(.easeOut(duration: 0.4)) { hintVisible = false }
+                    dismissPinchToast()
                 }
                 let layout = Self.layout(size, axis, start)
                 let startWidth = start.upperBound - start.lowerBound
@@ -203,13 +222,18 @@ struct SpectrumFullScreen: View {
             .onChanged { value in
                 guard pinchStart == nil, zoomed || dragStart != nil else { return }
                 let start = dragStart ?? window
-                if dragStart == nil { dragStart = start }
+                if dragStart == nil { dragStart = start; dismissPinchToast() }
                 let layout = Self.layout(size, axis, start)
                 let width = start.upperBound - start.lowerBound
                 let shift = -Double(value.translation.width / layout.plotWidth) * width
                 window = Self.clamp(lower: start.lowerBound + shift, width: width)
             }
             .onEnded { _ in dragStart = nil }
+    }
+
+    private func dismissPinchToast() {
+        guard pinchToast else { return }
+        withAnimation(.easeOut(duration: 0.35)) { pinchToast = false }
     }
 
     private func zoom(by factor: Double) {
@@ -229,6 +253,49 @@ struct SpectrumFullScreen: View {
         let w = min(1, max(1e-4, width))
         let lo = min(max(0, lower), 1 - w)
         return lo...(lo + w)
+    }
+}
+
+// MARK: - Pinch hint
+
+/// A short animated card showing that the chart pinches to zoom.
+private struct PinchHint: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if reduceMotion {
+                glyph(spread: true)
+            } else {
+                PhaseAnimator([false, true]) { spread in
+                    glyph(spread: spread)
+                } animation: { _ in .easeInOut(duration: 0.85) }
+            }
+            Text("Pinch to zoom")
+                .font(.system(size: 15, weight: .semibold))
+            Text("Drag to pan · double-tap to reset")
+                .font(.system(size: 11))
+                .opacity(0.75)
+        }
+        .foregroundColor(.white)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 16)
+        .background(RoundedRectangle(cornerRadius: 18).fill(Color(red: 0.12, green: 0.1, blue: 0.27).opacity(0.55)))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
+        .environment(\.colorScheme, .dark)
+    }
+
+    /// The hand between two arrows that open and close, like fingers spreading.
+    private func glyph(spread: Bool) -> some View {
+        HStack(spacing: spread ? 16 : 4) {
+            Image(systemName: "chevron.left")
+            Image(systemName: spread ? "hand.raised.fingers.spread.fill" : "hand.pinch.fill")
+                .font(.system(size: 30))
+                .contentTransition(.symbolEffect(.replace))
+            Image(systemName: "chevron.right")
+        }
+        .font(.system(size: 14, weight: .bold))
+        .frame(width: 130, height: 42)
     }
 }
 
