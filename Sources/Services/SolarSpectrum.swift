@@ -14,7 +14,7 @@ import Foundation
 enum SolarSpectrum {
 
     enum Band: Int, CaseIterable, Identifiable {
-        case uvb, uva, visible, nearIR, farIR
+        case uvc, uvb, uva, visible, nearIR, farIR
 
         var id: Int { rawValue }
         var lower: Double { SolarSpectrum.edges[rawValue] }
@@ -22,6 +22,7 @@ enum SolarSpectrum {
 
         var label: String {
             switch self {
+            case .uvc: return "UVC"
             case .uvb: return "UVB"
             case .uva: return "UVA"
             case .visible: return "Visible"
@@ -32,6 +33,7 @@ enum SolarSpectrum {
 
         var title: String {
             switch self {
+            case .uvc: return "UVC"
             case .uvb: return "UVB"
             case .uva: return "UVA"
             case .visible: return "Visible light"
@@ -42,16 +44,19 @@ enum SolarSpectrum {
 
         var rangeText: String {
             switch self {
-            case .uvb: return "290–315 nm"
+            case .uvc: return "100–280 nm"
+            case .uvb: return "280–315 nm"
             case .uva: return "315–400 nm"
             case .visible: return "400–700 nm"
             case .nearIR: return "700–1,400 nm"
-            case .farIR: return "1,400–4,000 nm"
+            case .farIR: return "1,400–5,000 nm"
             }
         }
 
         var about: String {
             switch self {
+            case .uvc:
+                return "The most energetic UV. Oxygen and the ozone layer absorb all of it high in the atmosphere, so none reaches the ground and the curve stays flat here. Germicidal lamps make it artificially to kill bacteria and viruses."
             case .uvb:
                 return "The only sunlight that makes vitamin D, and the main cause of sunburn. Ozone filters most of it out, and when the sun is low it all but disappears, which is why the middle of the day matters for vitamin D."
             case .uva:
@@ -67,73 +72,126 @@ enum SolarSpectrum {
     }
 
     /// Band edges in nm.
-    static let edges: [Double] = [290, 315, 400, 700, 1400, 4000]
+    static let edges: [Double] = [100, 280, 315, 400, 700, 1400, 5000]
     /// Share of chart width each band gets on the stretched axis. UV is given
     /// far more room than its share of wavelengths so it shows at all.
-    static let stretchWeights: [Double] = [0.12, 0.15, 0.25, 0.21, 0.27]
+    /// UVC never reaches the ground, so it only gets a sliver.
+    static let stretchWeights: [Double] = [0.05, 0.12, 0.15, 0.25, 0.21, 0.27]
     static let vitaminDWindow: ClosedRange<Double> = 295...315
 
     // MARK: Stretched axis
 
-    /// Maps chart position to wavelength through a monotone cubic over the
-    /// band edges up to `upper`, so the stretch changes smoothly across
-    /// edges. A piecewise-linear map made the curve jump at every edge.
+    /// Maps chart position to wavelength for the stretched axis. Each band
+    /// gets a fixed share of the width, but the change in spread from one
+    /// band to the next is blurred over about 8% of wavelength (in log
+    /// space), so the curve has no corners at band edges. Spreads that
+    /// jump at an edge put a visible kink in the curve there.
     final class StretchMap {
-        let edges: [Double]
-        let positions: [Double]
-        private let tangents: [Double]
+        private static let sigma = 0.08
+        /// Band edges within the range, as ln(nm).
+        private let u: [Double]
+        /// Spread in each band (chart width per unit of ln nm), before blurring.
+        private var c: [Double]
+        private var x0 = 0.0, total = 1.0
+        /// A coarse table to start inverting position to wavelength.
+        private var tableU: [Double] = [], tableX: [Double] = []
 
-        static let card = StretchMap(upTo: 1400)
-        static let wide = StretchMap(upTo: 4000)
-        static func upTo(_ upper: Double) -> StretchMap { upper > 1400 ? wide : card }
-
-        private init(upTo upper: Double) {
-            let edges = SolarSpectrum.edges.filter { $0 <= upper }
-            let weights = Array(SolarSpectrum.stretchWeights.prefix(edges.count - 1))
-            let sum = weights.reduce(0, +)
-            var positions = [0.0]
-            for w in weights { positions.append(positions.last! + w / sum) }
-            positions[positions.count - 1] = 1
-            let n = edges.count - 1
-            var d = [Double](), m = [Double](repeating: 0, count: n + 1)
-            for k in 0..<n { d.append((edges[k + 1] - edges[k]) / (positions[k + 1] - positions[k])) }
-            m[0] = d[0]; m[n] = d[n - 1]
-            for k in 1..<n { m[k] = (d[k - 1] + d[k]) / 2 }
-            for k in 0..<n {
-                let a = m[k] / d[k], b = m[k + 1] / d[k], s = a * a + b * b
-                if s > 9 { let q = 3 / s.squareRoot(); m[k] = q * a * d[k]; m[k + 1] = q * b * d[k] }
-            }
-            self.edges = edges; self.positions = positions; self.tangents = m
+        private static var made: [ClosedRange<Double>: StretchMap] = [:]
+        static func matching(_ range: ClosedRange<Double>) -> StretchMap {
+            if let map = made[range] { return map }
+            let map = StretchMap(range: range)
+            made[range] = map
+            return map
         }
 
-        private func segment(_ x: Double) -> Int {
-            for k in 0..<(edges.count - 1) where x <= positions[k + 1] { return k }
-            return edges.count - 2
+        private init(range: ClosedRange<Double>) {
+            let edges = [range.lowerBound]
+                + SolarSpectrum.edges.filter { $0 > range.lowerBound && $0 < range.upperBound }
+                + [range.upperBound]
+            // Each stretch takes the weight of the band it starts in.
+            let weights = edges.dropLast().map { start in
+                SolarSpectrum.stretchWeights[min(SolarSpectrum.stretchWeights.count - 1,
+                                                 SolarSpectrum.edges.lastIndex(where: { $0 <= start }) ?? 0)]
+            }
+            let sum = weights.reduce(0, +)
+            let logs = edges.map { Foundation.log($0) }
+            u = logs
+            c = weights.indices.map { weights[$0] / (logs[$0 + 1] - logs[$0]) }
+            // Blurring moves width between neighbours; nudge each band's
+            // spread until every band is back to its share.
+            for _ in 0..<60 {
+                let xs = u.map(integral)
+                let span = xs[xs.count - 1] - xs[0]
+                for k in c.indices {
+                    let share = (xs[k + 1] - xs[k]) / span
+                    c[k] *= pow(weights[k] / sum / share, 0.8)
+                }
+            }
+            x0 = integral(u[0])
+            total = integral(u[u.count - 1]) - x0
+            let n = 512
+            tableU = (0...n).map { u[0] + (u[u.count - 1] - u[0]) * Double($0) / Double(n) }
+            tableX = tableU.map { (integral($0) - x0) / total }
+        }
+
+        private static func cdf(_ z: Double) -> Double { 0.5 * erfc(-z / 2.squareRoot()) }
+        private static func pdf(_ z: Double) -> Double { exp(-z * z / 2) / (2 * Double.pi).squareRoot() }
+        /// The integral of cdf, so the blurred spread integrates in closed form.
+        private static func cdfIntegral(_ z: Double) -> Double { z * cdf(z) + pdf(z) }
+
+        /// Blurred spread at ln(nm) `v`.
+        private func density(_ v: Double) -> Double {
+            let s = Self.sigma, last = c.count - 1
+            var d = 0.0
+            for k in c.indices {
+                let lower = k == 0 ? 1 : Self.cdf((v - u[k]) / s)
+                let upper = k == last ? 0 : Self.cdf((v - u[k + 1]) / s)
+                d += c[k] * (lower - upper)
+            }
+            return d
+        }
+
+        /// Chart width from far left up to ln(nm) `v`, unnormalised.
+        private func integral(_ v: Double) -> Double {
+            let s = Self.sigma, last = c.count - 1
+            var x = 0.0
+            for k in c.indices {
+                switch (k == 0, k == last) {
+                case (true, true): x += c[k] * v
+                case (true, false): x += c[k] * (v - s * Self.cdfIntegral((v - u[k + 1]) / s))
+                case (false, true): x += c[k] * s * Self.cdfIntegral((v - u[k]) / s)
+                case (false, false):
+                    x += c[k] * s * (Self.cdfIntegral((v - u[k]) / s) - Self.cdfIntegral((v - u[k + 1]) / s))
+                }
+            }
+            return x
+        }
+
+        func position(of wavelength: Double) -> Double {
+            (integral(Foundation.log(wavelength)) - x0) / total
         }
 
         func wavelength(at x: Double) -> Double {
-            let k = segment(x), h = positions[k + 1] - positions[k]
-            let t = (x - positions[k]) / h, t2 = t * t, t3 = t2 * t
-            return (2 * t3 - 3 * t2 + 1) * edges[k] + (t3 - 2 * t2 + t) * h * tangents[k]
-                + (-2 * t3 + 3 * t2) * edges[k + 1] + (t3 - t2) * h * tangents[k + 1]
+            let x = min(1, max(0, x))
+            var lo = 0, hi = tableX.count - 1
+            while hi - lo > 1 {
+                let mid = (lo + hi) / 2
+                if tableX[mid] < x { lo = mid } else { hi = mid }
+            }
+            let f = (x - tableX[lo]) / max(1e-12, tableX[hi] - tableX[lo])
+            var v = tableU[lo] + f * (tableU[hi] - tableU[lo])
+            for _ in 0..<3 {
+                let slope = density(v) / total
+                guard slope > 0 else { break }
+                v = min(tableU[hi], max(tableU[lo], v - ((integral(v) - x0) / total - x) / slope))
+            }
+            return exp(v)
         }
 
         /// nm per unit of chart width at `x`.
         func stretch(at x: Double) -> Double {
-            let k = segment(x), h = positions[k + 1] - positions[k]
-            let t = (x - positions[k]) / h, t2 = t * t
-            return ((6 * t2 - 6 * t) * edges[k] + (3 * t2 - 4 * t + 1) * h * tangents[k]
-                + (-6 * t2 + 6 * t) * edges[k + 1] + (3 * t2 - 2 * t) * h * tangents[k + 1]) / h
-        }
-
-        func position(of wavelength: Double) -> Double {
-            if let i = edges.firstIndex(of: wavelength) { return positions[i] }
-            var lo = 0.0, hi = 1.0
-            for _ in 0..<40 {
-                let mid = (lo + hi) / 2
-                if self.wavelength(at: mid) < wavelength { lo = mid } else { hi = mid }
-            }
-            return (lo + hi) / 2
+            let l = wavelength(at: x)
+            return l * total / density(Foundation.log(l))
         }
     }
 
@@ -160,7 +218,10 @@ enum SolarSpectrum {
         let aerosol = 0.1 * pow(l / 500, -1.3)
         let water = 0.35 * bell(l, 940, 30) + 0.45 * bell(l, 1130, 35) + 2.5 * bell(l, 1400, 50)
             + 3 * bell(l, 1900, 60) + 5 * bell(l, 2750, 140) + 0.8 * bell(l, 3250, 120)
-        let clouds = (1 - 0.75 * pow(cloud, 3.4)) * (l > 700 ? 1 - 0.12 * cloud : 1)
+        // Cloud water takes a little more of the infrared, eased in from 600
+        // to 1,000 nm. A hard switch at 700 nm put a step in the curve.
+        let f = min(1, max(0, (l - 600) / 400)), irShare = f * f * (3 - 2 * f)
+        let clouds = (1 - 0.75 * pow(cloud, 3.4)) * (1 - 0.12 * cloud * irShare)
         let direct = exp(-(rayleigh + aerosol) * airMass)
         let sky = 0.5 * (1 - exp(-rayleigh * airMass)) + 0.25 * (1 - exp(-aerosol * airMass))
         return planck(l) / planck500 * s * exp(-(ozone + water) * airMass) * (direct + sky) * clouds
@@ -257,8 +318,9 @@ enum SolarSpectrum {
         guard let sky else { return .dark }
         var bands = [Double](repeating: 0, count: Band.allCases.count)
         var vitaminD = 0.0
+        // Nothing below 290 nm reaches the ground.
         var l = 290.0
-        while l < 4000 {
+        while l < 5000 {
             let step: Double = l < 400 ? 1 : (l < 1400 ? 2 : 5)
             let w = sky.irradiance(l + step / 2) * step
             let band = edges.lastIndex(where: { $0 <= l }).map { min($0, bands.count - 1) } ?? 0

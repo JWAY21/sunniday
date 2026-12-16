@@ -26,10 +26,11 @@ struct ChartAxis: Hashable {
     let kind: Kind
     let range: ClosedRange<Double>
 
-    /// The card stops at the end of the near infrared; full screen adds the
-    /// far infrared tail.
+    /// The card covers what reaches the ground, up to the end of the near
+    /// infrared; full screen adds UVC (which never arrives) and the far
+    /// infrared tail.
     static let cardRange: ClosedRange<Double> = 290...1400
-    static let wideRange: ClosedRange<Double> = 290...4000
+    static let wideRange: ClosedRange<Double> = 100...5000
     static func card(_ scale: Scale) -> ChartAxis { ChartAxis(kind: .scaled(scale), range: cardRange) }
     static func wide(_ scale: Scale) -> ChartAxis { ChartAxis(kind: .scaled(scale), range: wideRange) }
     /// All of UVB and the start of UVA, on an even axis.
@@ -39,7 +40,7 @@ struct ChartAxis: Hashable {
     var isWide: Bool { range.upperBound > 1400 }
     private var lo: Double { range.lowerBound }
     private var hi: Double { range.upperBound }
-    private var stretchMap: SolarSpectrum.StretchMap { SolarSpectrum.StretchMap.upTo(hi) }
+    private var stretchMap: SolarSpectrum.StretchMap { SolarSpectrum.StretchMap.matching(range) }
 
     func position(of l: Double) -> Double {
         switch kind {
@@ -102,9 +103,9 @@ struct ChartAxis: Hashable {
         return set.sorted { (Self.priority($0), $0) < (Self.priority($1), $1) }
     }
 
-    private static let candidates: [Double] = [290, 300, 310, 315, 320, 330, 340, 350, 375, 400, 450, 500, 550,
+    private static let candidates: [Double] = [100, 150, 200, 250, 280, 290, 300, 310, 315, 320, 330, 340, 350, 375, 400, 450, 500, 550,
                                                600, 650, 700, 800, 900, 1000, 1100, 1200, 1400, 1600, 1800,
-                                               2000, 2500, 3000, 3500, 4000]
+                                               2000, 2500, 3000, 3500, 4000, 4500, 5000]
 
     private static func niceStep(_ raw: Double) -> Double {
         guard raw > 0 else { return 1 }
@@ -114,8 +115,8 @@ struct ChartAxis: Hashable {
 
     private static func priority(_ l: Double) -> Int {
         func multiple(_ m: Double) -> Bool { abs(l / m - (l / m).rounded()) < 1e-6 }
-        if [315, 400, 700, 1400].contains(l) { return 0 }
-        if l == 290 || l == 4000 || multiple(1000) { return 1 }
+        if [280, 315, 400, 700, 1400].contains(l) { return 0 }
+        if l == 100 || l == 290 || multiple(1000) { return 1 }
         if multiple(500) { return 2 }
         if multiple(100) { return 3 }
         if multiple(50) { return 4 }
@@ -182,7 +183,8 @@ enum SpectrumText {
     static func headline(axis: ChartAxis, snap: SolarSpectrum.Snapshot, peakSnap: SolarSpectrum.Snapshot,
                          liveMean: Double, peakMean: Double) -> String {
         if axis.isCloseUp {
-            let uvbNow = snap.bandWatts[0], uvbPeak = max(peakSnap.bandWatts[0], uvbNow)
+            let uvb = SolarSpectrum.Band.uvb.rawValue
+            let uvbNow = snap.bandWatts[uvb], uvbPeak = max(peakSnap.bandWatts[uvb], uvbNow)
             let peakText = peakSnap.sunUp ? "\(watts(uvbPeak)) at today's peak" : nil
             guard snap.sunUp else { return peakText.map { "The sun is down · UVB \($0)" } ?? "The sun is down" }
             return "UVB about \(watts(uvbNow)) W/m² now" + (peakText.map { " · \($0)" } ?? "")
@@ -407,7 +409,8 @@ struct ChartLayout {
                 let overlap = items[i].x0 + items[i].w + pad - items[i + 1].x0
                 if overlap > 0 { items[i].x0 -= overlap / 2; items[i + 1].x0 += overlap / 2; moved = true }
             }
-            if items[0].x0 < 2 { items[0].x0 = 2; moved = true }
+            // Clear of the "nm" unit, which sits left of the axis on this row.
+            if items[0].x0 < left - 10 { items[0].x0 = left - 10; moved = true }
             let last = items.count - 1
             if items[last].x0 + items[last].w > size.width - 2 { items[last].x0 = size.width - 2 - items[last].w; moved = true }
             if !moved { break }
@@ -417,9 +420,7 @@ struct ChartLayout {
 
     /// Wavelength labels centred under their ticks; the least useful give way.
     var tickLabels: [(text: String, x: CGFloat, frame: CGRect)] {
-        // The "nm" unit sits left of the axis; a label that would touch it gives way.
-        let nmWidth = Self.width("nm", Self.labelFont)
-        var used: [ClosedRange<CGFloat>] = [(left - 12 - nmWidth)...(left - 12)]
+        var used: [ClosedRange<CGFloat>] = []
         var out: [(String, CGFloat, CGRect)] = []
         for l in axis.ticks(in: window) {
             let p = axis.position(of: l)
@@ -598,10 +599,11 @@ struct SpectrumRenderer {
         }
 
         // UVB, the special one
+        let uvbStart = max(i0, Int((axis.position(of: max(290, axis.range.lowerBound)) * Double(n)).rounded(.down)))
         let uvbEnd = min(n - 1, Int((axis.position(of: 315) * Double(n)).rounded()))
-        if uvbEnd >= i0 {
+        if uvbEnd >= uvbStart {
             let last = min(uvbEnd, i1)
-            var uvbIndices = Array(stride(from: i0, through: last, by: step))
+            var uvbIndices = Array(stride(from: uvbStart, through: last, by: step))
             if uvbIndices.last != last { uvbIndices.append(last) }
             var uvb = Path(); uvb.move(to: CGPoint(x: px(uvbIndices[0]), y: base))
             var uvbEdge = Path()
@@ -683,7 +685,7 @@ struct SpectrumRenderer {
                          at: CGPoint(x: label.frame.midX, y: label.frame.midY), anchor: .center)
         }
         context.draw(Text("nm").font(.system(size: 11)).foregroundColor(white.opacity(0.65)),
-                     at: CGPoint(x: layout.left - 12, y: base + 13), anchor: .trailing)
+                     at: CGPoint(x: layout.left - 12, y: base + 32), anchor: .trailing)
 
         // Band names
         for (band, frame) in layout.nameFrames {

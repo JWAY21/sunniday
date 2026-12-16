@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// The whole spectrum, far infrared included, in landscape. Pinch zooms the
+/// The whole spectrum, 100 to 5,000 nm, in landscape. Pinch zooms the
 /// wavelength axis only (heights stay fixed to today's peak), drag pans, and
 /// a double tap or Reset zooms back out.
 struct SpectrumFullScreen: View {
@@ -26,7 +26,8 @@ struct SpectrumFullScreen: View {
     private var axis: ChartAxis { .wide(scale) }
     /// The narrowest slice you can zoom to. The linear axis needs to go
     /// further, because UVB is under 1% of its width.
-    private var minWidth: Double { scale == .linear ? 0.008 : 0.03 }
+    private var minWidth: Double { Self.minWidth(scale) }
+    private static func minWidth(_ scale: ChartAxis.Scale) -> Double { scale == .linear ? 0.005 : 0.03 }
     private var zoomed: Bool { window.upperBound - window.lowerBound < 0.999 }
 
     private static func layout(_ size: CGSize, _ axis: ChartAxis, _ window: ClosedRange<Double>) -> ChartLayout {
@@ -102,7 +103,7 @@ struct SpectrumFullScreen: View {
             let from = ChartAxis.wide(old), to = ChartAxis.wide(new)
             let a = to.position(of: from.wavelength(at: window.lowerBound))
             let b = to.position(of: from.wavelength(at: window.upperBound))
-            window = Self.clamp(lower: a, width: max(b - a, new == .linear ? 0.008 : 0.03))
+            window = Self.clamp(lower: a, width: max(b - a, Self.minWidth(new)))
         }
         .onDisappear { OrientationLock.set(.portrait) }
     }
