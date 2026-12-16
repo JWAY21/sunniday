@@ -212,6 +212,9 @@ enum SolarSpectrum {
         /// The same, across `fullRange` on a linear axis.
         var linearCurve: [Double]
         var linearPeak: Double
+        /// The same, across `fullRange` on a logarithmic axis.
+        var logCurve: [Double]
+        var logPeak: Double
         var bandWatts: [Double]
         var vitaminDWatts: Double
         var total: Double
@@ -220,6 +223,7 @@ enum SolarSpectrum {
         static let dark = Snapshot(curve: Array(repeating: 0, count: samples), peak: 0,
                                    uvCurve: Array(repeating: 0, count: samples), uvPeak: 0,
                                    linearCurve: Array(repeating: 0, count: linearSamples), linearPeak: 0,
+                                   logCurve: Array(repeating: 0, count: linearSamples), logPeak: 0,
                                    bandWatts: Array(repeating: 0, count: Band.allCases.count),
                                    vitaminDWatts: 0, total: 0, sunUp: false)
     }
@@ -256,6 +260,13 @@ enum SolarSpectrum {
                               elevation: elevation, cloud: cloud, uvbScale: scale)) * fullWidth
         }
 
+        // On a log axis each unit of chart width spans λ·ln(range) nm.
+        let logSpan = log(full.upperBound / full.lowerBound)
+        let logCurve = (0..<ln).map { i in
+            let l = full.lowerBound * exp((Double(i) + 0.5) / Double(ln) * logSpan)
+            return max(0, irradiance(l, elevation: elevation, cloud: cloud, uvbScale: scale)) * l * logSpan
+        }
+
         var bands = [Double](repeating: 0, count: Band.allCases.count)
         var vitaminD = 0.0
         var l = 290.0
@@ -270,7 +281,8 @@ enum SolarSpectrum {
         let total = bands.reduce(0, +)
         return Snapshot(curve: curve, peak: curve.max() ?? 0,
                         uvCurve: uvCurve, uvPeak: uvCurve.max() ?? 0,
-                        linearCurve: linearCurve, linearPeak: linearCurve.max() ?? 0, bandWatts: bands,
+                        linearCurve: linearCurve, linearPeak: linearCurve.max() ?? 0,
+                        logCurve: logCurve, logPeak: logCurve.max() ?? 0, bandWatts: bands,
                         vitaminDWatts: vitaminD, total: total, sunUp: total > 0)
     }
 }

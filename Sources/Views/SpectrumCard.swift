@@ -21,8 +21,8 @@ struct SpectrumCard: View {
 
     @State private var selection: SpectrumSelection?
     @AppStorage("spectrumUVCloseUp") private var uvCloseUp = false
-    @AppStorage("spectrumLinearAxis") private var linearAxis = false
-    private var view: SpectrumView { uvCloseUp ? .ultraviolet : (linearAxis ? .linear : .full) }
+    @AppStorage("spectrumAxis") private var axis: SpectrumAxis = .stretched
+    private var view: SpectrumView { uvCloseUp ? .ultraviolet : axis.view }
     @State private var motion = SpectrumMotion()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -82,9 +82,7 @@ struct SpectrumCard: View {
                     show(closeUp: !uvCloseUp)
                 }
                 if !uvCloseUp {
-                    Button(linearAxis ? "Use the stretched wavelength axis" : "Use an even wavelength axis") {
-                        setLinear(!linearAxis)
-                    }
+                    Button("Use the \(axis.next.spoken) wavelength axis") { setAxis(axis.next) }
                 }
                 ForEach(view.bands) { band in
                     Button("About \(band.title)") { selection = .band(band) }
@@ -142,46 +140,45 @@ struct SpectrumCard: View {
         .background(Capsule().fill(Color.black.opacity(0.15)))
     }
 
-    /// Even or stretched wavelengths for the full spectrum. The UV close-up
-    /// is always even, so the chip rests there.
+    /// Cycles the full spectrum's wavelength axis: stretched, linear, log.
+    /// The UV close-up is always even, so the chip rests there.
     private var axisChip: some View {
-        let on = linearAxis && !uvCloseUp
-        return Button { setLinear(!linearAxis) } label: {
+        Button { setAxis(axis.next) } label: {
             HStack(spacing: 4) {
                 Image(systemName: "arrow.left.and.right")
                     .font(.system(size: 9, weight: .bold))
-                Text("Linear")
+                Text(axis.title)
                     .font(.system(size: 11, weight: .semibold))
+                    .frame(minWidth: 58)
             }
-            .foregroundColor(on ? .white : .white.opacity(0.6))
+            .foregroundColor(.white.opacity(0.85))
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(Capsule().fill(Color.white.opacity(on ? 0.25 : 0)))
-            .overlay(Capsule().stroke(Color.white.opacity(on ? 0 : 0.25), lineWidth: 1))
+            .overlay(Capsule().stroke(Color.white.opacity(0.3), lineWidth: 1))
             .padding(2)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .disabled(uvCloseUp)
         .opacity(uvCloseUp ? 0.35 : 1)
-        .accessibilityLabel("Even wavelength axis")
-        .accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityLabel("Wavelength axis")
+        .accessibilityValue(axis.spoken)
     }
 
     private func show(closeUp: Bool) {
         guard closeUp != uvCloseUp else { return }
         UISelectionFeedbackGenerator().selectionChanged()
-        let next: SpectrumView = closeUp ? .ultraviolet : (linearAxis ? .linear : .full)
+        let next: SpectrumView = closeUp ? .ultraviolet : axis.view
         withAnimation(.easeInOut(duration: 0.3)) {
             uvCloseUp = closeUp
             if case .band(let band) = selection, !next.bands.contains(band) { selection = nil }
         }
     }
 
-    private func setLinear(_ linear: Bool) {
-        guard !uvCloseUp, linear != linearAxis else { return }
+    private func setAxis(_ next: SpectrumAxis) {
+        guard !uvCloseUp, next != axis else { return }
         UISelectionFeedbackGenerator().selectionChanged()
-        withAnimation(.easeInOut(duration: 0.3)) { linearAxis = linear }
+        withAnimation(.easeInOut(duration: 0.3)) { axis = next }
     }
 
     // MARK: Info panel
@@ -333,8 +330,36 @@ enum SpectrumSelection: Equatable {
 
 /// The two ways the chart can be drawn: the whole spectrum on a stretched
 /// axis, or a linear close-up of UVB and the start of UVA.
+/// How the full spectrum spreads its wavelengths across the chart.
+enum SpectrumAxis: String, CaseIterable {
+    case stretched, linear, log
+
+    var view: SpectrumView {
+        switch self {
+        case .stretched: return .full
+        case .linear: return .linear
+        case .log: return .log
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .stretched: return "Stretched"
+        case .linear: return "Linear"
+        case .log: return "Log"
+        }
+    }
+
+    var spoken: String { self == .log ? "logarithmic" : rawValue }
+
+    var next: SpectrumAxis {
+        let all = Self.allCases
+        return all[(all.firstIndex(of: self)! + 1) % all.count]
+    }
+}
+
 enum SpectrumView: Hashable {
-    case full, ultraviolet, linear
+    case full, ultraviolet, linear, log
 
     var title: String { self == .ultraviolet ? "UV close-up" : "Full spectrum" }
 
@@ -349,6 +374,9 @@ enum SpectrumView: Hashable {
             return SolarSpectrum.Axis.position(of: l)
         case .ultraviolet: return Self.even(l, in: SolarSpectrum.ultravioletRange)
         case .linear: return Self.even(l, in: SolarSpectrum.fullRange)
+        case .log:
+            let r = SolarSpectrum.fullRange
+            return Foundation.log(l / r.lowerBound) / Foundation.log(r.upperBound / r.lowerBound)
         }
     }
 
@@ -358,6 +386,9 @@ enum SpectrumView: Hashable {
         case .ultraviolet, .linear:
             let r = self == .linear ? SolarSpectrum.fullRange : SolarSpectrum.ultravioletRange
             return r.lowerBound + x * (r.upperBound - r.lowerBound)
+        case .log:
+            let r = SolarSpectrum.fullRange
+            return r.lowerBound * exp(x * Foundation.log(r.upperBound / r.lowerBound))
         }
     }
 
@@ -368,7 +399,7 @@ enum SpectrumView: Hashable {
         switch self {
         case .full:
             return SolarSpectrum.positions[band.rawValue]...SolarSpectrum.positions[band.rawValue + 1]
-        case .linear:
+        case .linear, .log:
             return position(of: band.lower)...position(of: band.upper)
         case .ultraviolet:
             let r = SolarSpectrum.ultravioletRange
@@ -383,7 +414,7 @@ enum SpectrumView: Hashable {
         switch self {
         case .full: return Array(SolarSpectrum.positions.dropFirst().dropLast())
         case .ultraviolet: return [position(of: 315)]
-        case .linear: return SolarSpectrum.edges.dropFirst().dropLast().map { position(of: $0) }
+        case .linear, .log: return SolarSpectrum.edges.dropFirst().dropLast().map { position(of: $0) }
         }
     }
 
@@ -393,6 +424,7 @@ enum SpectrumView: Hashable {
         case .full: return [700, 1400, 400, 4000, 290, 315]
         case .ultraviolet: return [290, 300, 310, 320, 330, 340]
         case .linear: return [1000, 2000, 3000, 4000, 500, 1500, 2500, 3500, 290]
+        case .log: return [1000, 400, 700, 2000, 4000, 300, 500, 3000, 1400]
         }
     }
 }
@@ -429,11 +461,13 @@ final class SpectrumMotion {
     var full = Track()
     var ultraviolet = Track()
     var linear = Track()
+    var log = Track()
     func track(_ view: SpectrumView) -> Track {
         switch view {
         case .full: return full
         case .ultraviolet: return ultraviolet
         case .linear: return linear
+        case .log: return log
         }
     }
     var uvbShare: Double = 0
@@ -456,6 +490,7 @@ final class SpectrumMotion {
         full.ease(curve: snap.curve, outline: peak.curve, scale: max(peak.peak, snap.peak), k: k)
         ultraviolet.ease(curve: snap.uvCurve, outline: peak.uvCurve, scale: max(peak.uvPeak, snap.uvPeak), k: k)
         linear.ease(curve: snap.linearCurve, outline: peak.linearCurve, scale: max(peak.linearPeak, snap.linearPeak), k: k)
+        log.ease(curve: snap.logCurve, outline: peak.logCurve, scale: max(peak.logPeak, snap.logPeak), k: k)
         uvbShare = k.map { uvbShare + (share - uvbShare) * $0 } ?? share
     }
 }
@@ -589,11 +624,13 @@ private struct SpectrumRenderer {
     private static let uvFill = gradient(.ultraviolet, opacity: 0.75)
     private static let linearLine = gradient(.linear, opacity: 1)
     private static let linearFill = gradient(.linear, opacity: 0.75)
+    private static let logLine = gradient(.log, opacity: 1)
+    private static let logFill = gradient(.log, opacity: 0.75)
     private var line: Gradient {
-        switch view { case .full: Self.fullLine; case .ultraviolet: Self.uvLine; case .linear: Self.linearLine }
+        switch view { case .full: Self.fullLine; case .ultraviolet: Self.uvLine; case .linear: Self.linearLine; case .log: Self.logLine }
     }
     private var fill: Gradient {
-        switch view { case .full: Self.fullFill; case .ultraviolet: Self.uvFill; case .linear: Self.linearFill }
+        switch view { case .full: Self.fullFill; case .ultraviolet: Self.uvFill; case .linear: Self.linearFill; case .log: Self.logFill }
     }
 
     func draw(in context: inout GraphicsContext, size: CGSize) {
